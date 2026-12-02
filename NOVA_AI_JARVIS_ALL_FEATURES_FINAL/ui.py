@@ -665,6 +665,13 @@ class NovaWindow(QMainWindow):
     def open_whatsapp_wa(self):
         try:
             from actions import whatsapp_security
+            if whatsapp_security.is_configured() and not whatsapp_security.is_unlocked():
+                password, accepted = QInputDialog.getText(self, "Unlock WhatsApp", "Enter your NOVA WhatsApp password to open the feature sidebar.", QLineEdit.EchoMode.Password)
+                if not accepted:
+                    return
+                if not whatsapp_security.unlock(password):
+                    self.add_message("NOVA", "Incorrect WhatsApp password.")
+                    return
             whatsapp_security.require_unlocked()
             from whatsapp_wa_dialog import NovaWADialog
             dialog = NovaWADialog(self)

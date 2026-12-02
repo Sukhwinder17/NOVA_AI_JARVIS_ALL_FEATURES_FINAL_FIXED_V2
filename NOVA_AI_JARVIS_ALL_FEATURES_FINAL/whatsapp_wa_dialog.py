@@ -29,16 +29,12 @@ class NovaWADialog(QDialog):
         title=QLabel("◉  NOVA WA")
         title.setStyleSheet("font-size:24px;font-weight:800;color:#80efff;")
         head.addWidget(title); head.addStretch()
-        self.status=QLabel("PERSONAL IMPORT • LOCAL STORAGE")
-        self.status.setObjectName("muted"); head.addWidget(self.status)
         root.addLayout(head)
-        intro=QLabel("Manage imported personal conversations and prepare a separate official WhatsApp Business integration.")
-        intro.setObjectName("muted"); root.addWidget(intro)
         self.tabs=QTabWidget(); root.addWidget(self.tabs,1)
+        from whatsapp_features import WhatsAppFeatures
+        self.features = WhatsAppFeatures(self.refresh_all_modules)
+        self.tabs.addTab(self.features, "WhatsApp")
         self._build_overview(); self._build_import(); self._build_memory(); self._build_modules()
-        from waha_connection_panel import WahaConnectionPanel
-        self.waha_panel = WahaConnectionPanel(self, on_import_refresh=self.refresh_all_modules)
-        self.tabs.addTab(self.waha_panel, "WAHA Link")
         self.refresh_overview()
 
     def _build_overview(self):
