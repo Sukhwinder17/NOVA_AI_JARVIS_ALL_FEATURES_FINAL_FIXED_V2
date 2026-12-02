@@ -15,7 +15,7 @@ def send_message(parameters: dict, player=None, **kwargs) -> str:
 
 TOOL = {
     "name": "send_message",
-    "description": "Send an explicitly requested WhatsApp message through NOVA's separate WPPConnect session. Accepts an exact contact name or phone number with country code and the message text. Requires a paired WPPConnect session configured in NOVA .env.",
+    "description": "Send an explicitly requested WhatsApp message through NOVA's configured session after confirmation. Accepts an exact contact name or phone number with country code and the message text. Requires an unlocked, paired session.",
     "parameters": {
         "type": "OBJECT",
         "properties": {

@@ -94,6 +94,8 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
                 f"not available, so I have not done it.")
 
     with _lock:
+        if _pending is not None and time.monotonic() - _pending.at <= TIMEOUT_SECONDS:
+            return 'A confirmation is already open. Finish it before requesting another.'
         _pending = _Pending(key=key, title=title, detail=detail,
                             run=run, at=time.monotonic())
 
@@ -112,7 +114,12 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
     )
 
 
-def resolve(accepted: bool) -> None:
+def pending_identity():
+    with _lock:
+        return _pending
+
+
+def resolve(accepted: bool, expected=None) -> None:
     """Called by the UI when the user presses CONFIRM or CANCEL.
 
     Runs the stored callable on a worker thread — this is invoked from the Qt
@@ -121,6 +128,8 @@ def resolve(accepted: bool) -> None:
     global _pending
 
     with _lock:
+        if expected is not None and expected is not _pending:
+            return
         p, _pending = _pending, None
 
     if _hide_cb:

@@ -394,6 +394,9 @@ class CommandChip(QPushButton):
 
 
 class NovaWindow(QMainWindow):
+    confirmation_requested = pyqtSignal(object)
+    confirmation_result = pyqtSignal(str)
+
     submit = pyqtSignal(str)
 
     def __init__(self, orchestrator):
@@ -560,6 +563,12 @@ class NovaWindow(QMainWindow):
             chips.addWidget(chip)
         rl.addLayout(chips)
 
+        # NOVA WA workspace: personal chats are imported manually; no personal-account automation.
+        wa_button = QPushButton("NOVA WA  ✦")
+        wa_button.setObjectName("sendButton")
+        wa_button.clicked.connect(self.open_whatsapp_wa)
+        rl.addWidget(wa_button)
+
         # Composer.
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -614,7 +623,55 @@ class NovaWindow(QMainWindow):
         except Exception:
             self._tts = None
 
+        from core import confirm
+        self.confirmation_requested.connect(self._confirm_action)
+        self.confirmation_result.connect(lambda message: self.add_message("NOVA", message))
+        confirm.bind(lambda *_: self.confirmation_requested.emit(confirm.pending_identity()), lambda: None, self.confirmation_result.emit)
+        self._wa_last_event = None
+        self._wa_timer = QTimer(self)
+        self._wa_timer.timeout.connect(self._whatsapp_notifications)
+        self._wa_timer.start(5000)
         self.show()
+
+    def _confirm_action(self, pending):
+        from core import confirm
+        from PyQt6.QtWidgets import QMessageBox
+        if pending is None or confirm.pending_identity() is not pending:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(pending.title)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(pending.detail)
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        confirm.resolve(box.exec() == QMessageBox.StandardButton.Yes, expected=pending)
+
+    def _whatsapp_notifications(self):
+        from actions import whatsapp_security
+        from actions.whatsapp_wa import store
+        if not store.DB_PATH.exists() or not whatsapp_security.is_unlocked():
+            return
+        import sqlite3
+        from contextlib import closing
+        try:
+            with closing(sqlite3.connect(store.DB_PATH, timeout=0.1)) as db:
+                latest = db.execute("SELECT max(id) FROM imports WHERE source_type='waha_live'").fetchone()[0] or 0
+            if self._wa_last_event is not None and latest > self._wa_last_event:
+                self.add_message("NOVA", "New WhatsApp message received. Open the WhatsApp manager to review.")
+            self._wa_last_event = latest
+        except sqlite3.Error:
+            return
+
+    def open_whatsapp_wa(self):
+        try:
+            from actions import whatsapp_security
+            whatsapp_security.require_unlocked()
+            from whatsapp_wa_dialog import NovaWADialog
+            dialog = NovaWADialog(self)
+            dialog.exec()
+        except Exception as exc:
+            from PyQt6.QtWidgets import QMessageBox
+            QMessageBox.critical(self, "NOVA WA", f"Could not open NOVA WA: {exc}")
 
     def css(self):
         return """
