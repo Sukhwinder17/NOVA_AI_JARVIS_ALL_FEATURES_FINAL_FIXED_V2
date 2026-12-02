@@ -54,11 +54,8 @@ def run_tests():
     print(f"Reply:\n{reply[:250]}...\nProvider: {used}")
     assert "DSA" in reply or "take U forward" in reply or "NeetCode" in reply, "Should invoke learning_resources!"
 
-    print("\n--- TEST 6: 'open WhatsApp and send hi to Sukhwinder Singh' ---")
-    # We test the parser routing
-    m_planned = orc.planner.handle_natural_input("open WhatsApp and send hi to Sukhwinder Singh")
-    assert m_planned is not None, "WhatsApp command must be recognized!"
-    print("WhatsApp command recognized successfully.")
+    assert "whatsapp_manager" not in orc.registry.names()
+    assert "send_message" not in orc.registry.names()
 
     print("\n--- TEST 7: 'open email and send a message to Rahul' (Multi-turn initiation) ---")
     reply, used = orc.handle("open email and send a message to Rahul")

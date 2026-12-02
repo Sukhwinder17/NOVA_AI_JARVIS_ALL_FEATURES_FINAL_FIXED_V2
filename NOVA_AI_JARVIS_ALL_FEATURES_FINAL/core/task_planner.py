@@ -127,32 +127,6 @@ def execute_send_email(task: Task, orchestrator: Any) -> str:
         return f"I opened Gmail compose and populated the details for {task.recipient}{att_str}, but automatic dispatch reported: {send_msg}. You can click 'Send' in the active Gmail window."
 
 
-def format_whatsapp_confirmation(task: Task, task_manager: TaskManager, orchestrator: Any) -> str:
-    task.stage = "CONFIRM_SEND"
-    task.status = "waiting_input"
-    att_label = Path(task.attachment_path).name if task.attachment_path else "None"
-    lines = [
-        "💬 WhatsApp Message Ready:",
-        f"  • To: {task.recipient}",
-        f"  • Message: \"{task.message}\"",
-        f"  • Attachment: {att_label}",
-        "",
-        "Send this WhatsApp message now? (Reply 'Yes' or 'Send' to confirm, or 'Cancel' to abort)"
-    ]
-    return "\n".join(lines)
-
-
-def execute_send_whatsapp(task: Task, orchestrator: Any) -> str:
-    result = orchestrator._run("send_message", {
-        "receiver": task.recipient or "",
-        "message_text": task.message or "",
-        "platform": "whatsapp",
-        "attachment_path": task.attachment_path or ""
-    })
-    task.status = "completed"
-    return result
-
-
 class TaskPlanner:
     def __init__(self, orchestrator: Any):
         self.orchestrator = orchestrator
@@ -264,24 +238,6 @@ class TaskPlanner:
                         return f"Selected '{Path(resolved).name}'.\n\n" + format_email_confirmation(task, self.task_manager), "local"
                     else:
                         return f"I couldn't identify which file you meant by '{t}'. Please answer with a number (1-{len(task.search_results)}) or the exact filename.", "local"
-
-            # Active WhatsApp Task progression
-            if task.task_type == "send_whatsapp":
-                if task.stage == "CONFIRM_SEND":
-                    if is_yes:
-                        return execute_send_whatsapp(task, self.orchestrator), "local"
-                    elif is_no:
-                        return self.task_manager.cancel_task(), "local"
-
-                if task.stage == "ASK_MESSAGE":
-                    task.message = t
-                    return format_whatsapp_confirmation(task, self.task_manager, self.orchestrator), "local"
-
-                if task.stage == "SELECT_ATTACHMENT":
-                    resolved = self.task_manager.resolve_file_ref(t)
-                    if resolved:
-                        task.attachment_path = resolved
-                        return format_whatsapp_confirmation(task, self.task_manager, self.orchestrator), "local"
 
         # ----------------------------------------------------
         # 4. NUMBERED LEARNING LINKS ("open link 2")
@@ -412,74 +368,6 @@ class TaskPlanner:
                 return "I've opened Gmail in Chrome. Which email account should I send it from?", "local"
 
         # ----------------------------------------------------
-        # 8. WHATSAPP NATURAL LANGUAGE COMMANDS
-        # ----------------------------------------------------
-        if re.search(r"\b(?:whatsapp|wp)\b", low):
-            # "open WhatsApp and send hi to Sukhwinder Singh"
-            # "send Rahul a WhatsApp saying hi"
-            # "send Rahul hi on WhatsApp"
-            # "tell Rahul on WhatsApp that I'm coming"
-            # "send this PDF to Rahul on WhatsApp"
-            recipient = ""
-            message = ""
-            att_path = self.task_manager.last_attachment
-
-            # "send NAME a WhatsApp saying/say MESSAGE"
-            m = re.search(r"send\s+([a-zA-Z0-9_\s]+?)\s+(?:a\s+)?whatsapp\s+(?:saying|say|that\s+says|:)\s*(.+)$", t, re.I)
-            if m:
-                recipient = m.group(1).strip()
-                message = m.group(2).strip(" \"'")
-
-            # "tell NAME on WhatsApp that MESSAGE"
-            if not recipient:
-                m = re.search(r"tell\s+([a-zA-Z0-9_\s]+?)\s+on\s+whatsapp\s+(?:that\s+|to\s+|:)?\s*(.+)$", t, re.I)
-                if m:
-                    recipient = m.group(1).strip()
-                    message = m.group(2).strip(" \"'")
-
-            # "send NAME MESSAGE on WhatsApp"
-            if not recipient:
-                m = re.search(r"send\s+([a-zA-Z0-9_\s]+?)\s+(.+?)\s+on\s+whatsapp$", t, re.I)
-                if m:
-                    recipient = m.group(1).strip()
-                    message = m.group(2).strip(" \"'")
-
-            # "open whatsapp and send MESSAGE to NAME"
-            if not recipient:
-                m = re.search(r"open\s+whatsapp(?:\s+web)?\s+and\s+(?:say|send(?:\s+message)?)\s+(.+?)\s+to\s+(.+?)$", t, re.I)
-                if m:
-                    message = m.group(1).strip(" \"'")
-                    recipient = m.group(2).strip(" \"'")
-
-            # "send this PDF to NAME on WhatsApp"
-            if not recipient:
-                m = re.search(r"send\s+(?:this\s+)?(file|pdf|document)\s+to\s+([a-zA-Z0-9_\s]+?)(?:\s+on\s+whatsapp|$)", t, re.I)
-                if m:
-                    recipient = m.group(2).strip()
-                    message = "Here is the document."
-
-            if recipient:
-                # If recipient extracted, check if message is present
-                if not message:
-                    task = self.task_manager.start_task(
-                        task_type="send_whatsapp",
-                        goal=t,
-                        recipient=recipient,
-                        attachment_path=att_path
-                    )
-                    task.stage = "ASK_MESSAGE"
-                    return f"What would you like me to say to {recipient} on WhatsApp?", "local"
-
-                # Execute WhatsApp send with existing action
-                result = self.orchestrator._run("send_message", {
-                    "receiver": recipient,
-                    "message_text": message,
-                    "platform": "whatsapp",
-                    "attachment_path": att_path or ""
-                })
-                return result, "local"
-
-        # ----------------------------------------------------
         # 9. BROWSER NAVIGATION & WEB SERVICES
         # ----------------------------------------------------
         # Handles "open google colab in chrome", "open youtube", "open colab in my browser", etc.
@@ -514,12 +402,12 @@ class TaskPlanner:
         ):
             # Check if this is a combo intent: "find my DSA PDF and send it to Rahul"
             m_combo = re.search(r"find\s+(?:my\s+|the\s+)?(.+?)\s+and\s+send\s+(?:it\s+)?to\s+([a-zA-Z0-9_\s]+)", t, re.I)
-            if m_combo:
+            if m_combo and "email" in low:
                 file_target = m_combo.group(1).strip()
                 recipient = m_combo.group(2).strip()
                 # Start task to send after selection
                 task = self.task_manager.start_task(
-                    task_type="send_email" if "email" in low else "send_whatsapp",
+                    task_type="send_email",
                     goal=t,
                     recipient=recipient,
                     stage="SELECT_ATTACHMENT",

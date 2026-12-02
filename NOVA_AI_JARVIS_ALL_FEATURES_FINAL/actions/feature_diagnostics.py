@@ -23,7 +23,6 @@ def feature_diagnostics(parameters=None, player=None, **kwargs):
             checks.append((mod, False, str(exc)))
 
     checks.append(("DataLens", bool(config.DATALENS_URL), config.DATALENS_URL))
-    checks.append(("WhatsApp", bool(config.WHATSAPP_URL), config.WHATSAPP_URL))
     checks.append((
         "SMSGate",
         bool(getattr(config, "SMSGATE_LOGIN", "")) and bool(getattr(config, "SMSGATE_PASSWORD", "")),
@@ -45,7 +44,7 @@ def feature_diagnostics(parameters=None, player=None, **kwargs):
 
 TOOL = {
     "name": "feature_diagnostics",
-    "description": "Runs a safe NOVA capability health check for APIs, Everything, Playwright, voice packages, web-search fallback, DataLens and WhatsApp configuration. Use when the user asks to check/test/diagnose NOVA features.",
+    "description": "Runs a safe NOVA capability health check for APIs, Everything, Playwright, voice packages, web-search fallback, and DataLens. Use when the user asks to check/test/diagnose NOVA features.",
     "parameters": {"type": "OBJECT", "properties": {}},
     "handler": feature_diagnostics,
 }

@@ -555,19 +555,12 @@ class NovaWindow(QMainWindow):
             ("FILES", "find my DataLens files"),
             ("YOUTUBE", "open youtube"),
             ("DATALENS", "open datalens"),
-            ("WHATSAPP", "open whatsapp"),
             ("VISION", "explain this screen"),
             ("CHECK", "check nova features"),
         ]:
             chip = CommandChip(label, lambda checked=False, c=command: self.run_quick(c))
             chips.addWidget(chip)
         rl.addLayout(chips)
-
-        # NOVA WA workspace: personal chats are imported manually; no personal-account automation.
-        wa_button = QPushButton("NOVA WA  ✦")
-        wa_button.setObjectName("sendButton")
-        wa_button.clicked.connect(self.open_whatsapp_wa)
-        rl.addWidget(wa_button)
 
         # Composer.
         row = QHBoxLayout()
@@ -627,10 +620,6 @@ class NovaWindow(QMainWindow):
         self.confirmation_requested.connect(self._confirm_action)
         self.confirmation_result.connect(lambda message: self.add_message("NOVA", message))
         confirm.bind(lambda *_: self.confirmation_requested.emit(confirm.pending_identity()), lambda: None, self.confirmation_result.emit)
-        self._wa_last_event = None
-        self._wa_timer = QTimer(self)
-        self._wa_timer.timeout.connect(self._whatsapp_notifications)
-        self._wa_timer.start(5000)
         self.show()
 
     def _confirm_action(self, pending):
@@ -645,40 +634,6 @@ class NovaWindow(QMainWindow):
         box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         box.setDefaultButton(QMessageBox.StandardButton.No)
         confirm.resolve(box.exec() == QMessageBox.StandardButton.Yes, expected=pending)
-
-    def _whatsapp_notifications(self):
-        from actions import whatsapp_security
-        from actions.whatsapp_wa import store
-        if not store.DB_PATH.exists() or not whatsapp_security.is_unlocked():
-            return
-        import sqlite3
-        from contextlib import closing
-        try:
-            with closing(sqlite3.connect(store.DB_PATH, timeout=0.1)) as db:
-                latest = db.execute("SELECT max(id) FROM imports WHERE source_type='waha_live'").fetchone()[0] or 0
-            if self._wa_last_event is not None and latest > self._wa_last_event:
-                self.add_message("NOVA", "New WhatsApp message received. Open the WhatsApp manager to review.")
-            self._wa_last_event = latest
-        except sqlite3.Error:
-            return
-
-    def open_whatsapp_wa(self):
-        try:
-            from actions import whatsapp_security
-            if whatsapp_security.is_configured() and not whatsapp_security.is_unlocked():
-                password, accepted = QInputDialog.getText(self, "Unlock WhatsApp", "Enter your NOVA WhatsApp password to open the feature sidebar.", QLineEdit.EchoMode.Password)
-                if not accepted:
-                    return
-                if not whatsapp_security.unlock(password):
-                    self.add_message("NOVA", "Incorrect WhatsApp password.")
-                    return
-            whatsapp_security.require_unlocked()
-            from whatsapp_wa_dialog import NovaWADialog
-            dialog = NovaWADialog(self)
-            dialog.exec()
-        except Exception as exc:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.critical(self, "NOVA WA", f"Could not open NOVA WA: {exc}")
 
     def css(self):
         return """
@@ -951,14 +906,6 @@ class NovaWindow(QMainWindow):
         if self._tts:
             self._tts.stop()
 
-    def closeEvent(self, event):
-        try:
-            from actions import whatsapp_security
-            whatsapp_security.lock()
-        except Exception:
-            pass
-        super().closeEvent(event)
-
     def send(self):
         text = self.input.text().strip()
         if not text:
@@ -967,52 +914,6 @@ class NovaWindow(QMainWindow):
         self.input.clear()
         self.add_message("YOU", text)
         low = text.lower().strip()
-
-        if low in ("/whatsapp setup", "/whatsapp unlock", "/whatsapp lock", "/whatsapp token", "/whatsapp verify-token"):
-            try:
-                from actions import whatsapp_security as ws
-                if low == "/whatsapp setup":
-                    if ws.is_configured():
-                        self.add_message("NOVA", "A WhatsApp password is already configured. Use /whatsapp unlock.")
-                    else:
-                        first, ok = QInputDialog.getText(self, "Set WhatsApp Password", "Create a separate password (10+ characters):", QLineEdit.EchoMode.Password)
-                        if not ok or not first:
-                            self.add_message("NOVA", "Password setup cancelled.")
-                        else:
-                            second, ok2 = QInputDialog.getText(self, "Confirm WhatsApp Password", "Enter the same password again:", QLineEdit.EchoMode.Password)
-                            if ok2 and first == second:
-                                ws.setup_password(first)
-                                self.add_message("NOVA", "WhatsApp password created. WhatsApp is unlocked for this NOVA session. Use /whatsapp lock when finished.")
-                            else:
-                                self.add_message("NOVA", "Passwords did not match. No password was saved.")
-                elif low == "/whatsapp unlock":
-                    if not ws.is_configured():
-                        self.add_message("NOVA", "No password is set. Run /whatsapp setup first.")
-                    else:
-                        pw, ok = QInputDialog.getText(self, "Unlock WhatsApp", "Enter your NOVA WhatsApp password:", QLineEdit.EchoMode.Password)
-                        if ok and ws.unlock(pw):
-                            self.add_message("NOVA", "WhatsApp unlocked for this session.")
-                        elif ok:
-                            self.add_message("NOVA", "Incorrect password.")
-                elif low == "/whatsapp lock":
-                    ws.lock()
-                    self.add_message("NOVA", "WhatsApp locked.")
-                elif low == "/whatsapp verify-token":
-                    ws.require_unlocked()
-                    saved_token = ws.get_token()
-                    if saved_token:
-                        self.add_message("NOVA", "Token decryption test PASSED. The token was not displayed.")
-                    else:
-                        self.add_message("NOVA", "Token decryption test FAILED: saved token is empty.")
-                else:
-                    ws.require_unlocked()
-                    token, ok = QInputDialog.getText(self, "Save WPPConnect Token", "Paste the session token. It will be encrypted with Windows DPAPI:", QLineEdit.EchoMode.Password)
-                    if ok and token:
-                        ws.save_token(token)
-                        self.add_message("NOVA", "WPPConnect token encrypted and saved locally.")
-            except Exception as exc:
-                self.add_message("NOVA", f"WhatsApp security: {exc}")
-            return
 
         if low in ("listen", "start listening", "listen now"):
             self.start_listening()

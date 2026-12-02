@@ -16,7 +16,6 @@ Included capabilities include:
 - whole-PC Everything file search with numbered results and `open 1`
 - real application launching
 - real browser launching and browser automation
-- WhatsApp / messaging automation
 - YouTube control and video playback actions
 - desktop and computer controls
 - file management and file processing
@@ -41,11 +40,6 @@ Included capabilities include:
 
 The human-face avatar was intentionally removed. The visual identity is NOVA's animated sphere.
 
-## Important WhatsApp behavior
-
-The source ZIP referenced a `plugins/_whatsapp_core.py` verified driver from `actions/send_message.py`, but that file is not present in the uploaded ZIP. NOVA therefore replaces that missing path with a real WhatsApp Web automation handler that opens Chrome, searches the recipient, sends the requested text, and verifies the composer/message state before reporting success.
-
-The first time NOVA uses its dedicated browser profile, WhatsApp Web may require one QR scan. After login, the session is kept in `data/browser_profile/whatsapp/`.
 
 ## Setup on Windows
 
@@ -98,7 +92,6 @@ Type these one at a time:
 - `start datalens`
 - `find files related to datalens`
 - `open 1`
-- `open whatsapp`
 - `send message to Sukhwinder Singh say hi`
 - `listen`
 - `stop listening`
@@ -108,7 +101,6 @@ Type these one at a time:
 - `open chrome and search for ...`
 - `turn the volume down`
 
-For WhatsApp sending, the user must explicitly ask NOVA to send the message. NOVA should never invent a send action.
 
 ## DataLens
 
@@ -138,6 +130,5 @@ This distribution incorporates source code from the uploaded Mark-LV project. Th
 
 
 ## Reliable actions
-- WhatsApp Web waits for the page and chat controls to become ready, reuses NOVA's open WhatsApp automation tab, and verifies the sent message.
 - `check nova features` runs a safe local capability diagnostic.
 - Explicit web/internet/network searches route to the web-search action instead of producing instructions only.
