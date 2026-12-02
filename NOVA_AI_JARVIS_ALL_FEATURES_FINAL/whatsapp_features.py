@@ -1,4 +1,4 @@
-from PyQt6.QtWidgets import (QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+from PyQt6.QtWidgets import (QFileDialog, QInputDialog, QMessageBox, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QPlainTextEdit, QPushButton, QScrollArea,
     QStackedWidget, QVBoxLayout, QWidget)
 from PyQt6.QtCore import Qt
@@ -10,7 +10,7 @@ from waha_connection_panel import WahaConnectionPanel
 FEATURES = [
     ("chats", "Recent chats", "Select Show chats to see your recent conversations. Copy a chat ID to use it in another feature.", (), "Show chats"),
     ("contacts", "Contacts", "Select Show contacts to list saved names and their WhatsApp IDs.", (), "Show contacts"),
-    ("history", "Chat history", "Enter a chat ID from Recent chats to read its latest messages.", ("recipient",), "Read history"),
+    ("history", "Chat history", "Type a name, then choose Find contact to select the right number. Select Read history to see the latest messages.", ("recipient",), "Read history"),
     ("send", "Send a message", "Enter the recipient and your message. Review the confirmation before sending.", ("recipient", "message"), "Review message"),
     ("media", "Send a file", "Enter the recipient and choose a local file up to 15 MB. Confirm to send it.", ("recipient", "file_path"), "Review file"),
     ("summary", "AI summary", "Enter a chat ID. Your configured AI provider uses recent messages to summarize the conversation.", ("recipient",), "Summarize chat"),
@@ -62,6 +62,10 @@ class WhatsAppFeatures(QWidget):
                 field.setMaximumHeight(82)
             self.fields[key] = field
             self.form.addRow(label, field)
+        self.pick = QPushButton("Find contact")
+        self.pick.clicked.connect(self.choose_contact)
+        content.addWidget(self.pick)
+        self.fields["recipient"].returnPressed.connect(self.choose_contact)
         self.browse = QPushButton("Choose file…")
         self.browse.clicked.connect(self.choose_file)
         content.addWidget(self.browse)
@@ -82,6 +86,34 @@ class WhatsAppFeatures(QWidget):
         self.sidebar.currentRowChanged.connect(self.select_feature)
         self.sidebar.setCurrentRow(0)
 
+    def choose_contact(self):
+        from actions import whatsapp_security
+        from actions.whatsapp_manager import _contacts
+        field = self.fields["recipient"]
+        query = field.text().strip().casefold()
+        try:
+            whatsapp_security.require_unlocked()
+            choices = {}
+            for contact in _contacts():
+                name = contact.get("name") or contact.get("pushname") or ""
+                chat_id = contact.get("id")
+                if isinstance(chat_id, dict):
+                    chat_id = chat_id.get("_serialized")
+                if not chat_id:
+                    continue
+                label = f"{name}  ({chat_id})"
+                if query in label.casefold():
+                    choices[label] = chat_id
+            if not choices:
+                self.results.setPlainText("No matching contact. Try part of the name or phone number.")
+                return
+            selected, ok = QInputDialog.getItem(self, "Choose WhatsApp contact", "Select the name and number you recognize", sorted(choices, key=str.casefold), 0, False)
+            if ok:
+                field.setText(choices[selected])
+                self.results.setPlainText("Selected " + selected + ". " + self.help.text().split(". ")[-1])
+        except Exception as exc:
+            QMessageBox.warning(self, "Contact lookup", str(exc))
+
     def choose_file(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose a file to send")
         if path:
@@ -93,6 +125,7 @@ class WhatsAppFeatures(QWidget):
         self.help.setText(help_text)
         for key, field in self.fields.items():
             self.form.setRowVisible(field, key in inputs)
+        self.pick.setVisible("recipient" in inputs)
         self.browse.setVisible("file_path" in inputs)
         self.pages.setCurrentIndex(int(action == "connection"))
         self.run.setText(button)
@@ -111,6 +144,9 @@ class WhatsAppFeatures(QWidget):
                 return
             parameters[key] = value.strip()
         result = whatsapp_manager(parameters)
+        if "Multiple contacts named" in result:
+            self.choose_contact()
+            return
         if action in ("chats", "history") and result.startswith("["):
             import ast
             try:
