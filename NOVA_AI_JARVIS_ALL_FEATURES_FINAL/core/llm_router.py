@@ -70,6 +70,18 @@ def _text(msg) -> str:
 
 def ask(provider: str, messages: list[dict], tools: list[dict], temperature: float = 0.2):
     client=_client(provider)
+    # Local history metadata is not part of the chat completion schema.
+    allowed = {
+        'system': {'role', 'content', 'name'},
+        'user': {'role', 'content', 'name'},
+        'assistant': {'role', 'content', 'name', 'tool_calls', 'function_call'},
+        'tool': {'role', 'content', 'tool_call_id'},
+        'function': {'role', 'content', 'name'},
+    }
+    messages = [
+        {k: v for k, v in m.items() if k in allowed[m['role']]}
+        for m in messages if isinstance(m, dict) and m.get('role') in allowed
+    ]
     resp=client.chat.completions.create(
         model=_model(provider), messages=messages, tools=tools or None,
         tool_choice='auto' if tools else None, temperature=temperature,
@@ -84,7 +96,7 @@ class LLMRouter:
     def provider_order(self, requested: str | None = None):
         p=(requested or config.AI_PROVIDER or 'auto').lower()
         if p in ('groq','gemini','xkiro'): return [p]
-        return [x for x in ('gemini','groq','xkiro') if {'groq':config.GROQ_API_KEY,'xkiro':config.XKIRO_API_KEY,'gemini':config.GEMINI_API_KEY}[x]]
+        return [x for x in ('groq','gemini','xkiro') if {'groq':config.GROQ_API_KEY,'xkiro':config.XKIRO_API_KEY,'gemini':config.GEMINI_API_KEY}[x]]
 
     def run(self, user_text: str, history: list[dict], context: dict | None = None, requested_provider: str | None = None):
         base=[{'role':'system','content':SYSTEM_PROMPT}]
@@ -95,6 +107,7 @@ class LLMRouter:
         base.append({'role':'user','content':user_text})
         last_err=''
         for provider in self.provider_order(requested_provider):
+            executed_tool = False
             try:
                 messages=list(base)
                 for _round in range(6):
@@ -110,11 +123,14 @@ class LLMRouter:
                     for tc in tool_calls:
                         try: args=json.loads(tc.function.arguments or '{}')
                         except Exception: args={}
+                        executed_tool = True
                         result=self.registry.run(tc.function.name,args,context or {})
                         messages.append({'role':'tool','tool_call_id':tc.id,'name':tc.function.name,'content':str(result)})
                 return 'I reached the tool-call limit before the task was complete.', provider
             except Exception as e:
                 last_err=f'{provider}: {e}'
+                if executed_tool:
+                    return f'A tool was attempted, but the AI follow-up failed. Check its result before retrying. {last_err}', 'error'
                 if provider != self.provider_order(requested_provider)[-1]:
                     continue
         return f'NOVA could not complete that request. {last_err}', 'error'
