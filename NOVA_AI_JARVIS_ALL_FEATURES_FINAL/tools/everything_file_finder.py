@@ -34,35 +34,37 @@ def _fallback_search(query: str, limit: int = 500) -> list[str]:
     terms = re.findall(r"[^\W_]+", query.casefold())
     found = []
     seen = set()
+    deadline = time.monotonic() + 8
 
     search_roots = [
         Path.home() / "Documents",
         Path.home() / "Downloads",
         Path.home() / "Desktop",
+        Path.home() / "OneDrive",
         Path.cwd(),
+        Path.home(),
     ]
 
     for root in search_roots:
         if not root.exists():
             continue
         try:
-            for path in root.rglob("*"):
-                # Everything shows both files and folders. Match against the
-                # entire path so a query can match either a name or a parent folder.
-                try:
-                    if not (path.is_file() or path.is_dir()):
-                        continue
-                    full_str = str(path.resolve())
-                    searchable = full_str.casefold()
-                    if all(term in searchable for term in terms):
-                        key = full_str.lower()
+            for folder, dirs, files in os.walk(root, followlinks=False):
+                if time.monotonic() >= deadline:
+                    return found
+                dirs[:] = [d for d in dirs if d.casefold() not in {".git", "node_modules", "venv", ".venv", "appdata", "__pycache__"} and not d.startswith(".")]
+                for name in dirs + files:
+                    if time.monotonic() >= deadline:
+                        return found
+                    path = Path(folder) / name
+                    full_str = str(path)
+                    if all(term in name.casefold() for term in terms):
+                        key = full_str.casefold()
                         if key not in seen:
                             seen.add(key)
                             found.append(full_str)
                             if len(found) >= limit:
                                 return found
-                except (OSError, PermissionError):
-                    continue
         except Exception:
             continue
     return found
@@ -159,7 +161,7 @@ def search(query: str, limit: int = 500):
             # as well as files, matching the Everything GUI's default results.
             args += [
                 "-n", str(limit),
-                "-timeout", "10000",
+                "-timeout", "2000",
                 search_query,
             ]
             result = subprocess.run(
@@ -168,7 +170,7 @@ def search(query: str, limit: int = 500):
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=5,
+                timeout=3,
             )
             stdout = result.stdout or ""
             return result.returncode, stdout
@@ -181,7 +183,7 @@ def search(query: str, limit: int = 500):
     if es_cli.exists():
         # Everything 1.5a uses a named IPC instance. Try it first, then the
         # unnamed instance for installations with alpha_instance disabled.
-        for instance in ("1.5a", None):
+        for instance in (None, "1.5a"):
             code, stdout = run_es(es_query, instance)
             if code == 0:
                 raw = stdout.splitlines()
@@ -190,7 +192,7 @@ def search(query: str, limit: int = 500):
 
         # If Everything is not running, start it silently and retry.
         # -startup is documented to run Everything without opening a search window.
-        if not raw:
+        if not raw and code != 0:
             gui_exe = _find_gui_exe(es_cli)
             if gui_exe:
                 try:
@@ -200,7 +202,7 @@ def search(query: str, limit: int = 500):
                         stderr=subprocess.DEVNULL,
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
-                    time.sleep(2.5)
+                    time.sleep(0.5)
                     for instance in ("1.5a", None):
                         code, stdout = run_es(es_query, instance)
                         if code == 0:
