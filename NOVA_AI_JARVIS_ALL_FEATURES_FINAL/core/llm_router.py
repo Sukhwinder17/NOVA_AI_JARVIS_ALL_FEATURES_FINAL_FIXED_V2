@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import os
 import time
 from typing import Any
 from openai import OpenAI
@@ -21,6 +22,10 @@ If the user says 'open YouTube', open YouTube. If they say 'open WhatsApp', open
 '''
 
 def _client(provider: str) -> OpenAI:
+    if provider == 'openrouter':
+        return OpenAI(api_key=os.environ['OPENROUTER_API_KEY'], base_url='https://openrouter.ai/api/v1', timeout=45.0, max_retries=0)
+    if provider == 'ollama':
+        return OpenAI(api_key='ollama', base_url='http://127.0.0.1:11434/v1', timeout=90.0, max_retries=0)
     if provider == 'groq':
         if not config.GROQ_API_KEY: raise RuntimeError('Groq API key is not configured.')
         return OpenAI(api_key=config.GROQ_API_KEY, base_url=config.GROQ_BASE_URL, timeout=45.0)
@@ -33,6 +38,8 @@ def _client(provider: str) -> OpenAI:
     raise ValueError(provider)
 
 def _model(provider: str) -> str:
+    if provider == 'openrouter': return 'openrouter/free'
+    if provider == 'ollama': return os.getenv('NOVA_OLLAMA_MODEL', 'qwen3:4b')
     return {'groq': config.GROQ_MODEL, 'xkiro': config.XKIRO_MODEL, 'gemini': config.GEMINI_MODEL}[provider]
 
 def _convert_schema(schema: dict | None) -> dict:
@@ -95,8 +102,12 @@ class LLMRouter:
 
     def provider_order(self, requested: str | None = None):
         p=(requested or config.AI_PROVIDER or 'auto').lower()
-        if p in ('groq','gemini','xkiro'): return [p]
-        return [x for x in ('groq','gemini','xkiro') if {'groq':config.GROQ_API_KEY,'xkiro':config.XKIRO_API_KEY,'gemini':config.GEMINI_API_KEY}[x]]
+        if p in ('groq','gemini','xkiro','openrouter','ollama'): return [p]
+        providers = ['openrouter'] if os.getenv('OPENROUTER_API_KEY') else []
+        providers += [x for x in ('groq','gemini','xkiro') if {'groq':config.GROQ_API_KEY,'xkiro':config.XKIRO_API_KEY,'gemini':config.GEMINI_API_KEY}[x]]
+        if os.getenv('NOVA_OLLAMA_MODEL'):
+            providers.append('ollama')
+        return providers
 
     def run(self, user_text: str, history: list[dict], context: dict | None = None, requested_provider: str | None = None):
         base=[{'role':'system','content':SYSTEM_PROMPT}]
@@ -106,7 +117,8 @@ class LLMRouter:
         base.extend(history[-20:])
         base.append({'role':'user','content':user_text})
         last_err=''
-        for provider in self.provider_order(requested_provider):
+        providers = self.provider_order(requested_provider)
+        for provider in providers:
             executed_tool = False
             try:
                 messages=list(base)
@@ -135,6 +147,6 @@ class LLMRouter:
                 last_err=f'{provider}: {e}'
                 if executed_tool:
                     return f'A tool was attempted, but the AI follow-up failed. Check its result before retrying. {last_err}', 'error'
-                if provider != self.provider_order(requested_provider)[-1]:
+                if provider != providers[-1]:
                     continue
         return f'NOVA could not complete that request. {last_err}', 'error'
