@@ -137,6 +137,11 @@ class NovaOrchestrator:
         t = text.strip()
         low = t.lower()
 
+        from .system_controls import dispatch
+        system_reply = dispatch(t)
+        if system_reply is not None:
+            return system_reply
+
         # Keep an SMS schedule draft alive until the user explicitly supplies
         # an SMS body. Unrelated conversation must NOT consume the draft.
         if self._pending_sms_schedule:
