@@ -31,7 +31,7 @@ def _clean(path):
 
 def _fallback_search(query: str, limit: int = 500) -> list[str]:
     """Fallback with Everything-like substring matching on names and paths."""
-    terms = [w.lower() for w in query.split() if w]
+    terms = re.findall(r"[^\W_]+", query.casefold())
     found = []
     seen = set()
 
@@ -53,7 +53,7 @@ def _fallback_search(query: str, limit: int = 500) -> list[str]:
                     if not (path.is_file() or path.is_dir()):
                         continue
                     full_str = str(path.resolve())
-                    searchable = full_str.lower()
+                    searchable = full_str.casefold()
                     if all(term in searchable for term in terms):
                         key = full_str.lower()
                         if key not in seen:
@@ -106,7 +106,7 @@ def search(query: str, limit: int = 500):
     q = query.strip()
 
     q = re.sub(
-        r"\b(find|search|look for|show me|search for|files?|documents?|"
+        r"\b(find|search for|search|look for|show me|filae|fiel|files?|documents?|"
         r"folders?|file name|filename|related to|related|named|name|"
         r"on my (pc|computer|laptop)|my|the|all)\b",
         " ",
@@ -120,6 +120,9 @@ def search(query: str, limit: int = 500):
         q = query.strip()
 
 
+    # Search independent filename terms, regardless of separator or case.
+    terms = re.findall(r"[^\W_]+", q.casefold())
+    es_query = " ".join(terms) if terms else q
     raw = []
 
     def resolve_es_exe() -> Path:
@@ -179,7 +182,7 @@ def search(query: str, limit: int = 500):
         # Everything 1.5a uses a named IPC instance. Try it first, then the
         # unnamed instance for installations with alpha_instance disabled.
         for instance in ("1.5a", None):
-            code, stdout = run_es(q, instance)
+            code, stdout = run_es(es_query, instance)
             if code == 0:
                 raw = stdout.splitlines()
                 if raw:
@@ -199,7 +202,7 @@ def search(query: str, limit: int = 500):
                     )
                     time.sleep(2.5)
                     for instance in ("1.5a", None):
-                        code, stdout = run_es(q, instance)
+                        code, stdout = run_es(es_query, instance)
                         if code == 0:
                             raw = stdout.splitlines()
                             break
