@@ -511,6 +511,18 @@ class NovaWindow(QMainWindow):
         hints.setObjectName("hints")
         hints.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ll.addWidget(hints)
+        file_title = QLabel("FIND FILE NAMED")
+        file_title.setObjectName("panelTitle")
+        ll.addWidget(file_title)
+        file_row = QHBoxLayout()
+        self.file_query = QLineEdit()
+        self.file_query.setPlaceholderText("e.g. ai resume or pca step by step")
+        self.file_query.returnPressed.connect(self.search_sidebar_file)
+        file_row.addWidget(self.file_query, 1)
+        file_button = QPushButton("SEARCH")
+        file_button.clicked.connect(self.search_sidebar_file)
+        file_row.addWidget(file_button)
+        ll.addLayout(file_row)
         content.addWidget(left, 44)
 
         # Right conversation panel.
@@ -549,7 +561,7 @@ class NovaWindow(QMainWindow):
         chips = QHBoxLayout()
         chips.setSpacing(7)
         for label, command in [
-            ("FILES", "find my DataLens files"),
+            ("FILES", "__focus_file_search__"),
             ("YOUTUBE", "open youtube"),
             ("DATALENS", "open datalens"),
             ("WHATSAPP", "open whatsapp"),
@@ -828,7 +840,16 @@ class NovaWindow(QMainWindow):
         except Exception as exc:
             self.sms_schedule_label.setText(f"SMS dashboard unavailable: {exc}")
 
+    def search_sidebar_file(self):
+        query = self.file_query.text().strip()
+        if query:
+            self.run_quick('Find file named ' + query)
+
     def run_quick(self, command):
+        if command == '__focus_file_search__':
+            self.file_query.setFocus()
+            self.file_query.selectAll()
+            return
         self.input.setText(command)
         self.send()
 
