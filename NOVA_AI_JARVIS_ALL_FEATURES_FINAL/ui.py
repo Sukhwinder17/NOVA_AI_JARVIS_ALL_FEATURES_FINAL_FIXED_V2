@@ -523,6 +523,27 @@ class NovaWindow(QMainWindow):
         file_button.clicked.connect(self.search_sidebar_file)
         file_row.addWidget(file_button)
         ll.addLayout(file_row)
+
+        app_title = QLabel("OPEN APPLICATION")
+        app_title.setObjectName("panelTitle")
+        ll.addWidget(app_title)
+        app_row = QHBoxLayout()
+        self.app_query = QComboBox()
+        self.app_query.setEditable(True)
+        self.app_query.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.app_query.addItems([
+            "Chrome", "Notepad", "Calculator", "VS Code", "File Explorer",
+            "Microsoft Word", "Excel", "PowerPoint", "Spotify", "Roblox",
+            "Blender", "Task Manager", "Windows Settings", "Paint",
+        ])
+        self.app_query.setCurrentIndex(-1)
+        self.app_query.lineEdit().setPlaceholderText("Type or select an application")
+        self.app_query.lineEdit().returnPressed.connect(self.launch_sidebar_app)
+        app_row.addWidget(self.app_query, 1)
+        app_button = QPushButton("OPEN")
+        app_button.clicked.connect(self.launch_sidebar_app)
+        app_row.addWidget(app_button)
+        ll.addLayout(app_row)
         content.addWidget(left, 44)
 
         # Right conversation panel.
@@ -844,6 +865,11 @@ class NovaWindow(QMainWindow):
         query = self.file_query.text().strip()
         if query:
             self.run_quick('Find file named ' + query)
+
+    def launch_sidebar_app(self):
+        app_name = self.app_query.currentText().strip()
+        if app_name:
+            self.run_quick("Open " + app_name)
 
     def run_quick(self, command):
         if command == '__focus_file_search__':
