@@ -116,7 +116,11 @@ class LLMRouter:
                     tool_calls=getattr(choice,'tool_calls',None) or []
                     text=_text(choice)
                     if not tool_calls:
-                        return text, provider
+                        if text.strip():
+                            return text, provider
+                        if executed_tool:
+                            return 'The action was attempted, but the provider returned no final text. Check the action result before retrying.', 'error'
+                        raise RuntimeError('Provider returned an empty response.')
                     messages.append({'role':'assistant','content':text or None,'tool_calls':[
                         {'id':tc.id,'type':'function','function':{'name':tc.function.name,'arguments':tc.function.arguments}} for tc in tool_calls
                     ]})
