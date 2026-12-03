@@ -26,6 +26,8 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QSizePolicy,
     QInputDialog,
+    QDialog,
+    QSlider,
     QLineEdit,
 )
 
@@ -544,6 +546,9 @@ class NovaWindow(QMainWindow):
         app_button.clicked.connect(self.launch_sidebar_app)
         app_row.addWidget(app_button)
         ll.addLayout(app_row)
+        system_button = QPushButton("SYSTEM CONTROL")
+        system_button.clicked.connect(self.open_system_panel)
+        ll.addWidget(system_button)
         content.addWidget(left, 44)
 
         # Right conversation panel.
@@ -860,6 +865,47 @@ class NovaWindow(QMainWindow):
             self.sms_schedule_label.setText("   |   ".join(parts) + extra)
         except Exception as exc:
             self.sms_schedule_label.setText(f"SMS dashboard unavailable: {exc}")
+
+    def open_system_panel(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("NOVA System Control")
+        dialog.resize(540, 450)
+        layout = QVBoxLayout(dialog)
+        status = QLabel("Select a control. Results appear in the conversation.")
+        status.setWordWrap(True)
+        layout.addWidget(status)
+        for name in ("Volume", "Brightness"):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(name))
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(0, 100)
+            slider.setValue(50)
+            label = QLabel("50% target")
+            slider.valueChanged.connect(lambda v, l=label: l.setText(f"{v}% target"))
+            row.addWidget(slider, 1)
+            row.addWidget(label)
+            apply = QPushButton("APPLY")
+            apply.clicked.connect(lambda checked=False, n=name, s=slider: self.run_quick(f"Set {n} to {s.value()}"))
+            row.addWidget(apply)
+            layout.addLayout(row)
+        for group in [
+            [("Volume +", "Increase volume"), ("Volume -", "Decrease volume"), ("Mute", "Mute my computer"), ("Unmute", "Unmute my computer")],
+            [("Brightness +", "Increase screen brightness"), ("Brightness -", "Decrease screen brightness")],
+            [("CPU / RAM / Battery", "Show my system information"), ("Disk space", "Show available disk space")],
+            [("Screenshot", "Take a screenshot"), ("Clipboard", "Show my clipboard")],
+            [("Processes", "Show running applications"), ("Minimize all", "Minimize all windows")],
+            [("Task Manager", "Open Task Manager"), ("Settings", "Open Windows Settings")],
+        ]:
+            row = QHBoxLayout()
+            for title, command in group:
+                button = QPushButton(title)
+                button.clicked.connect(lambda checked=False, c=command: self.run_quick(c))
+                row.addWidget(button)
+            layout.addLayout(row)
+        close = QPushButton("CLOSE")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        dialog.exec()
 
     def search_sidebar_file(self):
         query = self.file_query.text().strip()
