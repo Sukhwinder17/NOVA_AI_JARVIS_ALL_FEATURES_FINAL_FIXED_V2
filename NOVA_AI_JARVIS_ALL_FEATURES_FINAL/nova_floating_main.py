@@ -30,7 +30,8 @@ def external(hwnd):
                     and not win32gui.IsIconic(hwnd)
                     and win32process.GetWindowThreadProcessId(hwnd)[1] != os.getpid()
                     and win32gui.GetWindowText(hwnd)
-                    and win32gui.GetClassName(hwnd) not in ("Shell_TrayWnd", "Progman", "WorkerW"))
+                    and win32gui.GetClassName(hwnd) not in ("Shell_TrayWnd", "Progman", "WorkerW", "ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS")
+                    and not win32gui.GetWindowText(hwnd).lower().startswith(("command prompt", "windows powershell", "windows terminal", "nova ai")))
     except Exception:
         return False
 
@@ -281,11 +282,16 @@ class FloatingNovaWindow(integrated.VisionNovaWindow):
             pass
         self._float_panel.hide()
         self._float_icon.hide()
-        QTimer.singleShot(250, lambda: self._float_capture(hwnd, question, mode))
+        QTimer.singleShot(350, lambda: self._float_capture(hwnd, question, mode))
 
     def _float_capture(self, hwnd, question, mode):
         if self._vp_closed:
             return
+        if external(hwnd) and win32gui.GetForegroundWindow() != hwnd:
+            try:
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
         if not external(hwnd) or win32gui.GetForegroundWindow() != hwnd:
             self._vp_done("Capture cancelled: the selected app is no longer in front. Focus it and click N again.", mode, b"", False)
             return
@@ -384,5 +390,13 @@ class FloatingNovaWindow(integrated.VisionNovaWindow):
         super().closeEvent(event)
 
 if __name__ == "__main__":
+    # Hide only our attached classic console, never an unrelated terminal window.
+    try:
+        import ctypes
+        console = ctypes.windll.kernel32.GetConsoleWindow()
+        if console and win32gui.GetClassName(console) == "ConsoleWindowClass":
+            ctypes.windll.user32.ShowWindow(console, 0)
+    except Exception:
+        pass
     integrated.nova_main.NovaWindow = FloatingNovaWindow
     raise SystemExit(integrated.nova_main.main())
