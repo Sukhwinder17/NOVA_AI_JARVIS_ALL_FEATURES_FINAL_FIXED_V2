@@ -1,6 +1,11 @@
 """NOVA floating screen assistant. Extends the integrated launcher without editing UI."""
 import sys
 import os
+import threading
+import time
+import queue
+import io
+from PyQt6.QtCore import QObject, pyqtSignal
 import win32gui
 import win32process
 from PyQt6.QtCore import Qt, QTimer, QPoint
@@ -28,6 +33,60 @@ def external(hwnd):
                     and win32gui.GetClassName(hwnd) not in ("Shell_TrayWnd", "Progman", "WorkerW"))
     except Exception:
         return False
+
+class FastSignals(QObject):
+    partial = pyqtSignal(str)
+
+_fast_lock = threading.Lock()
+
+def _bounded(fn, seconds):
+    """One bounded accessibility probe; never block the Qt event loop."""
+    results = queue.Queue(maxsize=1)
+    if not _fast_lock.acquire(blocking=False):
+        return ""
+    def run():
+        try:
+            results.put_nowait(str(fn() or ""))
+        except Exception:
+            results.put_nowait("")
+        finally:
+            _fast_lock.release()
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        return results.get(timeout=seconds)
+    except queue.Empty:
+        return ""
+
+def _visible_text(hwnd):
+    import pythoncom
+    pythoncom.CoInitialize()
+    try:
+        from pywinauto import Desktop
+        root = Desktop(backend="uia").window(handle=hwnd).wrapper_object()
+        deadline = time.monotonic() + 1.1
+        pending = [root]
+        seen = set()
+        lines = []
+        count = 0
+        while pending and count < 100 and time.monotonic() < deadline:
+            item = pending.pop(0)
+            count += 1
+            try:
+                info = item.element_info
+                kind = info.control_type
+                name = str(info.name or "").strip()
+                if kind not in ("Edit", "Password") and name and name not in seen:
+                    seen.add(name)
+                    if kind in ("Text", "Document", "DataItem", "ListItem", "TabItem", "Button", "Hyperlink", "Window"):
+                        lines.append(name[:240])
+                if len(lines) >= 18: break
+                if kind not in ("Edit", "Password"):
+                    pending.extend(item.children()[:45])
+            except Exception:
+                continue
+        return "\n".join(lines)
+    finally:
+        pythoncom.CoUninitialize()
 
 class FloatingIcon(QPushButton):
     def __init__(self, owner):
@@ -107,8 +166,8 @@ class FloatingNovaWindow(integrated.VisionNovaWindow):
         self._float_status.setWordWrap(True)
         layout.addWidget(self._float_status)
         self._float_mode = QComboBox()
-        self._float_mode.addItems(["Local AI", "Instant OCR", "Windows controls", "Cloud AI (Groq)"])
-        self._float_mode.setToolTip("Local by default. Cloud AI sends the screenshot to Groq.")
+        self._float_mode.addItems(["Fast answer", "Local AI", "Instant OCR", "Windows controls", "Cloud AI (Groq)"])
+        self._float_mode.setToolTip("Fast answer: immediate app title, then bounded local text recognition. Local AI: full image reasoning. Cloud AI sends screenshots to Groq.")
         layout.addWidget(self._float_mode)
         row = QHBoxLayout()
         self._float_question = QLineEdit()
@@ -135,6 +194,8 @@ class FloatingNovaWindow(integrated.VisionNovaWindow):
         self._float_enabled.setChecked(True)
         self._float_toolbar = self._vp_toolbar.addWidget(self._float_enabled)
         self._float_enabled.toggled.connect(self._float_toggle)
+        self._fast_signals = FastSignals(self)
+        self._fast_signals.partial.connect(self._fast_partial)
         self._float_timer = QTimer(self)
         self._float_timer.setInterval(400)
         self._float_timer.timeout.connect(self._float_track)
@@ -210,7 +271,7 @@ class FloatingNovaWindow(integrated.VisionNovaWindow):
         self._float_send.setEnabled(False)
         self._float_icon.setText("…")
         self._float_status.setText("Analyzing "+win32gui.GetWindowText(hwnd))
-        self._float_answer.setPlainText("Analyzing screen...")
+        self._float_answer.setPlainText("Active application: " + win32gui.GetWindowText(hwnd) + "\n\nReading screen content...")
         self.add_message("YOU", question)
         self.set_state("THINKING")
         # Restore the explicitly selected app before capture. Never substitute another window.
@@ -231,6 +292,52 @@ class FloatingNovaWindow(integrated.VisionNovaWindow):
         # Base capture grabs pixels synchronously before starting the inference worker.
         self._vp_capture(question, mode, False)
 
+    def _fast_partial(self, text):
+        if self._float_request and not self._vp_closed:
+            self._float_answer.setPlainText(text)
+
+    def _fast_capture(self, question):
+        """Fast local summary: app title now, bounded UIA, then small OCR if needed."""
+        hwnd = win32gui.GetForegroundWindow()
+        if not external(hwnd):
+            self._vp_done("Focus another application and try again.", "Fast answer", b"", False)
+            return
+        title = win32gui.GetWindowText(hwnd)
+        try:
+            img = integrated.capture(hwnd)
+            img.thumbnail((1000, 1000))
+        except Exception as e:
+            self._vp_done("Active application: " + title + "\nCapture failed: " + str(e), "Fast answer", b"", False)
+            return
+        self._fast_partial("Active application: " + title + "\n\nChecking visible text and controls...")
+        # Restore the panel after capturing, before any slow recognition.
+        if self._float_show_result and self._float_enabled.isChecked():
+            self._float_position()
+            self._float_panel.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+            self._float_panel.show()
+            self._float_panel.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
+        def work():
+            try:
+                lines = _bounded(lambda: _visible_text(hwnd), 1.6)
+                source = "Accessible application text"
+                if len(lines.strip()) < 100:
+                    self._fast_signals.partial.emit("Active application: " + title + "\n\n" + (lines or "No accessible text yet.") + "\n\nChecking screenshot text...")
+                    # A single bounded worker avoids piling up OCR jobs on slow machines.
+                    extra = _bounded(lambda: integrated.ocr(img.copy()), 4.0)
+                    if extra and extra != "No readable text detected.":
+                        lines = extra
+                        source = "Screenshot text"
+                if lines:
+                    answer = "Active application: " + title + "\n\n" + source + ":\n" + lines[:2400]
+                else:
+                    answer = "Active application: " + title + "\n\nNo reliable text was available within the fast-mode time limit."
+                answer += "\n\nFast mode reads text and controls, not full visual reasoning. For a detailed answer to your question, select Local AI."
+            except Exception as e:
+                answer = "Active application: " + title + "\nFast recognition failed: " + str(e)
+            if not self._vp_closed:
+                self._vp_bus.finished.emit(answer, "Fast answer", b"", False)
+        threading.Thread(target=work, daemon=True).start()
+
     def _vp_capture(self, question, mode, live):
         # Hide both overlays during all screenshots, including the inherited hotkey.
         icon_visible = self._float_icon.isVisible()
@@ -238,7 +345,10 @@ class FloatingNovaWindow(integrated.VisionNovaWindow):
         self._float_icon.hide()
         self._float_panel.hide()
         try:
-            super()._vp_capture(question, mode, live)
+            if mode == 'Fast answer' and not live:
+                self._fast_capture(question)
+            else:
+                super()._vp_capture(question, mode, live)
         finally:
             if self._float_enabled.isChecked() and (icon_visible or self._float_request):
                 self._float_icon.show()
