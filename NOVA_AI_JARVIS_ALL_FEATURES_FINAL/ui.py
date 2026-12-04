@@ -38,6 +38,8 @@ class SignalBus(QObject):
     error = pyqtSignal(str)
     voice_text = pyqtSignal(str)
     email_retry = pyqtSignal(str, str)
+    vision_hotkey = pyqtSignal()
+    vision_done = pyqtSignal(str)
 
 
 class Worker(threading.Thread):
@@ -508,7 +510,8 @@ class NovaWindow(QMainWindow):
 
         hints = QLabel(
             "Find files  •  Open apps  •  Browser control\n"
-            "Messages  •  Screen vision  •  Voice  •  DataLens"
+            "Messages  •  Screen vision  •  Voice  •  DataLens\n"
+            "Global vision: Ctrl+Shift+F8 (sends active window to Groq)"
         )
         hints.setObjectName("hints")
         hints.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -595,6 +598,8 @@ class NovaWindow(QMainWindow):
             ("CHECK", "check nova features"),
         ]:
             chip = CommandChip(label, lambda checked=False, c=command: self.run_quick(c))
+            if label == "VISION":
+                chip.setToolTip("Minimize NOVA, then switch to your target app within 3 seconds. The active window screenshot is sent to Groq for analysis.")
             chips.addWidget(chip)
         rl.addLayout(chips)
 
@@ -645,6 +650,16 @@ class NovaWindow(QMainWindow):
         self.bus.state.connect(self.on_state)
         self.bus.voice_text.connect(self.on_voice_text)
         self.bus.email_retry.connect(self.on_email_retry)
+        self.bus.vision_hotkey.connect(self.global_screen_vision)
+        self.bus.vision_done.connect(self.on_vision_done)
+        self._vision_busy = False
+        self._vision_restore = None
+        self._vision_hotkey = None
+        try:
+            import keyboard
+            self._vision_hotkey = keyboard.add_hotkey('ctrl+shift+f8', self.bus.vision_hotkey.emit, trigger_on_release=True)
+        except Exception as exc:
+            self.add_message('SYSTEM', f'Global vision shortcut unavailable: {exc}. Use the VISION button instead.')
 
         try:
             from core.tts_nova import NovaTTS
@@ -907,6 +922,63 @@ class NovaWindow(QMainWindow):
         layout.addWidget(close)
         dialog.exec()
 
+    @staticmethod
+    def is_screen_question(text):
+        t = text.strip().lower().rstrip(".?!")
+        if re.search(r"\b(phone|webcam|camera|android)\b", t):
+            return False
+        return bool(re.fullmatch(r"(?:which|what) application is (?:currently )?open(?: on my screen)?", t)
+                    or re.fullmatch(r"tell me what (?:i should|to) click next", t)
+                    or (re.search(r"\b(screen|desktop|active window|current window)\b", t)
+                        and re.match(r"^(?:please\s+)?(?:explain|analy[sz]e|read|identify|describe|inspect|look at|what|which|tell me|help me)\b", t)))
+
+    def global_screen_vision(self):
+        if self._vision_busy:
+            return
+        question = "Explain the active application window, including visible text, errors and the next useful step."
+        self.add_message("YOU", "Global screen vision (Ctrl+Shift+F8)")
+        self.start_screen_vision(question, delayed=False)
+
+    def start_screen_vision(self, question, delayed=False):
+        if self._vision_busy:
+            self.add_message("SYSTEM", "A screen analysis is already running.")
+            return
+        self._vision_busy = True
+        self._vision_restore = None
+        self.set_state("THINKING")
+        if delayed:
+            self._vision_restore = self.isMaximized()
+            self.add_message("SYSTEM", "Switch to the target application now. Capturing its visible window in 3 seconds and sending it to Groq.")
+            self.showMinimized()
+            QTimer.singleShot(3000, lambda: self.capture_vision_question(question))
+        else:
+            self.capture_vision_question(question)
+
+    def capture_vision_question(self, question):
+        def work():
+            try:
+                from core.vision import capture_active_window, analyze_screen
+                image = capture_active_window()
+                reply = analyze_screen(question, image=image)
+            except Exception as exc:
+                reply = f"Screen vision failed: {exc}"
+            self.bus.vision_done.emit(str(reply))
+        Worker(work).start()
+
+    def on_vision_done(self, reply):
+        restore = self._vision_restore
+        self._vision_busy = False
+        self._vision_restore = None
+        self.add_message("NOVA", reply)
+        self.set_expression_from_text(reply)
+        self.set_state("READY")
+        if restore is not None:
+            if restore:
+                self.showMaximized()
+            else:
+                self.showNormal()
+        # Global capture never brings NOVA to the foreground or reads results aloud.
+
     def search_sidebar_file(self):
         query = self.file_query.text().strip()
         if query:
@@ -982,6 +1054,13 @@ class NovaWindow(QMainWindow):
 
     def closeEvent(self, event):
         try:
+            if self._vision_hotkey is not None:
+                import keyboard
+                keyboard.remove_hotkey(self._vision_hotkey)
+                self._vision_hotkey = None
+        except Exception:
+            pass
+        try:
             from actions import whatsapp_security
             whatsapp_security.lock()
         except Exception:
@@ -996,6 +1075,12 @@ class NovaWindow(QMainWindow):
         self.input.clear()
         self.add_message("YOU", text)
         low = text.lower().strip()
+
+        # Screen questions are handled locally before the text-model router.
+        # Camera and phone requests retain their own existing routes.
+        if self.is_screen_question(low):
+            self.start_screen_vision(text, delayed=True)
+            return
 
         if low in ("/whatsapp setup", "/whatsapp unlock", "/whatsapp lock", "/whatsapp token", "/whatsapp verify-token"):
             try:
