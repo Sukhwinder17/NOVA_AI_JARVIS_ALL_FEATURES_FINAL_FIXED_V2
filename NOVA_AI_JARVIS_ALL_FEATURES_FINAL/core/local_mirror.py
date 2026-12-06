@@ -1,0 +1,162 @@
+"""Private local Android screen viewer. TLS pin checked before sending pairing secret."""
+import hashlib, hmac, ipaddress, json, os, queue, re, socket, ssl, struct, threading, time
+from pathlib import Path
+import win32crypt
+from PyQt6.QtCore import QObject, pyqtSignal, Qt
+from PyQt6.QtGui import QPixmap
+from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+                             QPushButton, QInputDialog, QSizePolicy)
+
+PROFILE=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"NOVA"/"local_mirror.dpapi"
+
+def parse(ticket):
+    prefix,address,pin,secret=ticket.strip().split("|")
+    host,port=address.rsplit(":",1)
+    ip=ipaddress.IPv4Address(host)
+    if prefix!="NOVA1" or port!="18765" or not any(ip in ipaddress.ip_network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")):
+        raise ValueError("Use a NOVA private-network pairing ticket.")
+    if not re.fullmatch("[a-f0-9]{64}",pin) or not re.fullmatch("[a-f0-9]{32}",secret):
+        raise ValueError("Invalid pairing ticket.")
+    return str(ip),int(port),pin,secret
+
+def recv_exact(s,n):
+    out=bytearray()
+    while len(out)<n:
+        b=s.recv(n-len(out))
+        if not b:raise ConnectionError("Phone disconnected")
+        out.extend(b)
+    return bytes(out)
+
+def receive(s,maxsize):
+    n=struct.unpack(">I",recv_exact(s,4))[0]
+    if not 0<n<=maxsize:raise ValueError("Invalid local packet size")
+    return recv_exact(s,n)
+
+def send(s,obj):
+    b=json.dumps(obj,ensure_ascii=False).encode()
+    if len(b)>8192:raise ValueError("Request too large")
+    s.sendall(struct.pack(">I",len(b))+b)
+
+class Signals(QObject):
+    frame=pyqtSignal(bytes,bool)
+    state=pyqtSignal(str)
+    ended=pyqtSignal()
+
+class Viewer(QLabel):
+    gesture=pyqtSignal(str,dict)
+    def point(self,event):
+        p=self.pixmap()
+        if p is None or p.isNull():return None
+        x=(event.position().x()-(self.width()-p.width())/2)/p.width()
+        y=(event.position().y()-(self.height()-p.height())/2)/p.height()
+        return (x,y) if 0<=x<=1 and 0<=y<=1 else None
+    def mousePressEvent(self,event):
+        self.origin=self.point(event) if event.button()==Qt.MouseButton.LeftButton else None
+    def mouseReleaseEvent(self,event):
+        start=getattr(self,"origin",None);end=self.point(event);self.origin=None
+        if start is None or end is None:return
+        args={"x":start[0],"y":start[1]}
+        swipe=abs(end[0]-start[0])+abs(end[1]-start[1])>0.035
+        if swipe:args.update(x2=end[0],y2=end[1])
+        self.gesture.emit("swipe" if swipe else "tap",args)
+
+class LocalDialog(QDialog):
+    def __init__(self,parent):
+        super().__init__(parent)
+        self.setWindowTitle("NOVA | Local Hotspot Mirror");self.resize(620,800)
+        layout=QVBoxLayout(self)
+        label=QLabel("Phone hotspot ON • Laptop connected • No internet or ADB needed");label.setWordWrap(True);layout.addWidget(label)
+        self.ticket=QLineEdit();self.ticket.setPlaceholderText("Paste NOVA local pairing ticket from phone");self.ticket.setEchoMode(QLineEdit.EchoMode.Password);layout.addWidget(self.ticket)
+        self.state=QLabel("Start LOCAL hotspot mirroring in the phone app first.");self.state.setWordWrap(True);layout.addWidget(self.state)
+        row=QHBoxLayout();layout.addLayout(row)
+        for name,fn in [("Connect",self.connect_saved),("Disconnect",self.disconnect),("Forget ticket",self.forget)]:
+            b=QPushButton(name);b.clicked.connect(fn);row.addWidget(b)
+        self.screen=Viewer("Waiting for approved phone screen");self.screen.setAlignment(Qt.AlignmentFlag.AlignCenter);self.screen.setMinimumSize(220,260);self.screen.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Expanding);layout.addWidget(self.screen,1)
+        row=QHBoxLayout();layout.addLayout(row)
+        self.controls=[]
+        for name,action in [("Back","back"),("Home","home"),("Recents","recents"),("Type","type")]:
+            b=QPushButton(name);b.clicked.connect(lambda checked=False,a=action:self.control(a));row.addWidget(b);self.controls.append(b);b.setEnabled(False)
+        self.screen.gesture.connect(self.enqueue)
+        self.bus=Signals(self);self.bus.frame.connect(self.draw);self.bus.state.connect(self.show_state);self.bus.ended.connect(self.ended)
+        self.stop=threading.Event();self.thread=None;self.commands=queue.Queue(maxsize=1);self.can_control=False;self.last_frame=0
+
+    def connect_saved(self):
+        if self.thread is not None:return
+        try:
+            ticket=self.ticket.text().strip()
+            if not ticket:
+                if not PROFILE.exists():return
+                ticket=win32crypt.CryptUnprotectData(PROFILE.read_bytes(),None,None,None,0)[1].decode()
+            config=parse(ticket)
+        except Exception as e:self.state.setText("Invalid or unavailable local ticket. Copy a new one from the phone.");return
+        self.stop.clear();self.commands=queue.Queue(maxsize=1);self.state.setText("Connecting to phone hotspot...")
+        self.thread=threading.Thread(target=self.run,args=(config,ticket),daemon=True);self.thread.start()
+
+    def run(self,config,ticket):
+        host,port,pin,secret=config
+        try:
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT);ctx.check_hostname=False;ctx.verify_mode=ssl.CERT_NONE;ctx.minimum_version=ssl.TLSVersion.TLSv1_2
+            with socket.create_connection((host,port),timeout=4) as raw:
+                with ctx.wrap_socket(raw,server_hostname=host) as s:
+                    s.settimeout(4);s.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
+                    actual=hashlib.sha256(s.getpeercert(binary_form=True)).hexdigest()
+                    if not hmac.compare_digest(actual,pin):raise ValueError("Phone certificate changed. Pair again on the phone.")
+                    send(s,{"token":secret})
+                    if not json.loads(receive(s,8192)).get("ok"):raise ValueError("Pairing rejected")
+                    PROFILE.parent.mkdir(parents=True,exist_ok=True)
+                    tmp=PROFILE.with_suffix(".tmp");tmp.write_bytes(win32crypt.CryptProtectData(ticket.encode(),"NOVA local",None,None,None,0));tmp.replace(PROFILE)
+                    self.bus.state.emit("Local TLS connection established.")
+                    while not self.stop.is_set():
+                        try:action,args=self.commands.get_nowait()
+                        except queue.Empty:action,args="frame",{}
+                        send(s,{"action":action,"args":args})
+                        reply=json.loads(receive(s,8192))
+                        if reply.get("frame"):
+                            frame=receive(s,400000)
+                            if not self.stop.is_set():self.bus.frame.emit(frame,bool(reply.get("controls")))
+                        elif not reply.get("ok"):
+                            self.bus.state.emit(str(reply.get("error","Phone rejected request")))
+                        self.stop.wait(0.12 if action=="frame" else 0.01)
+        except Exception as e:
+            if not self.stop.is_set():self.bus.state.emit("Local connection ended: "+str(e))
+        finally:self.bus.ended.emit()
+
+    def show_state(self,s):
+        self.state.setText(s)
+        if "Unlock" in s or "rotated" in s or "Capture" in s or "screen is off" in s:
+            self.clear_frame()
+
+    def draw(self,data,controls):
+        if self.stop.is_set() or not self.isVisible():return
+        p=QPixmap()
+        if p.loadFromData(data):
+            self.screen.setPixmap(p.scaled(self.screen.size(),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
+            self.last_frame=time.monotonic();self.can_control=controls
+            for b in self.controls:b.setEnabled(controls)
+            self.state.setText("Connected locally • "+("Interactive controls enabled" if controls else "View only"))
+
+    def enqueue(self,action,args):
+        if not self.can_control or self.stop.is_set() or time.monotonic()-self.last_frame>2:return
+        try:self.commands.put_nowait((action,args))
+        except queue.Full:pass
+    def control(self,action):
+        args={}
+        if action=="type":
+            text,ok=QInputDialog.getText(self,"Phone text","Replace focused non-password field:")
+            if not ok:return
+            args["text"]=text[:1000]
+        self.enqueue(action,args)
+    def clear_frame(self):
+        self.can_control=False;self.screen.clear();self.screen.setText("Waiting for approved phone screen")
+        for b in self.controls:b.setEnabled(False)
+    def disconnect(self):
+        self.stop.set();self.clear_frame()
+    def ended(self):
+        self.thread=None;self.clear_frame()
+    def forget(self):
+        self.disconnect()
+        if self.thread is not None:
+            self.state.setText("Disconnecting; click Forget again when disconnected.");return
+        PROFILE.unlink(missing_ok=True);self.ticket.clear();self.state.setText("Local ticket forgotten. Revoke on phone to invalidate it.")
+    def closeEvent(self,event):
+        self.disconnect();super().closeEvent(event)

@@ -141,6 +141,8 @@ public class MainActivity extends Activity {
     TextView permissionsView;
     boolean setupCaptureControls=false;
     boolean capturePending=false;
+    boolean localCapturePending=false;
+    String localTicket="";
     boolean pairingSetup=false;
     int setupStep=0;
     static final int SETUP_RUNTIME=41,SETUP_NOTIFICATIONS=42,SETUP_ACCESSIBILITY=43;
@@ -242,6 +244,7 @@ public class MainActivity extends Activity {
         });
     }
     void startCapture(){
+        localCapturePending=false;
         if(!sharingEnabled(this)){text.setText("Start sharing first, then select screen viewing.");return;}
         if(!notificationsAllowed(this)){text.setText("Enable sharing notifications first.");return;}
         if(ScreenService.active()){text.setText("Screen sharing is already active. Open Live preview on NOVA.");return;}
@@ -267,6 +270,7 @@ public class MainActivity extends Activity {
         }catch(RuntimeException e){capturePending=false;text.setText("Screen permission could not open: "+e.getClass().getSimpleName());}
     }
     void startSharing(){
+        if(ScreenService.localActive()){text.setText("Stop local screen sharing before starting internet sharing.");return;}
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},2);return;
         }
@@ -297,13 +301,47 @@ public class MainActivity extends Activity {
         if(request==SETUP_NOTIFICATIONS||request==SETUP_ACCESSIBILITY){if(pairingSetup)ui.post(()->advanceSetup());return;}
         if(request!=7)return;
         capturePending=false;
-        if(result!=RESULT_OK||data==null||!sharingEnabled(this)){if(pairingSetup)finishSetup("Pairing complete; screen sharing not approved. Other permitted features remain available.");else text.setText("Screen sharing was not approved.");return;}
+        boolean local=localCapturePending;localCapturePending=false;
+        if(result!=RESULT_OK||data==null||(!local&&!sharingEnabled(this))){if(pairingSetup)finishSetup("Pairing complete; screen sharing not approved. Other permitted features remain available.");else text.setText("Screen sharing was not approved.");return;}
         try{
-            startForegroundService(new Intent(this,ScreenService.class).putExtra("capture",data).putExtra("result",result).putExtra("controls",setupCaptureControls));
+            startForegroundService(new Intent(this,ScreenService.class).putExtra("capture",data).putExtra("result",result).putExtra("controls",setupCaptureControls).putExtra("local",local));
             text.setText("Screen permission approved. Check the screen-sharing notification, then open Live preview on your laptop.");
             ui.postDelayed(()->{updatePermissions();if(pairingSetup)finishSetup(ScreenService.active()?"Pairing setup complete. Open REMOTE PHONE on your laptop.":"Pairing complete. Screen capture did not become active; check Android permissions.");},1500);
         }catch(RuntimeException e){if(pairingSetup)cancelSetup();text.setText("Could not start screen sharing: "+e.getClass().getSimpleName());}
         setupCaptureControls=false;
+    }
+    void localSetup(){
+        if(capturePending||busy)return;
+        if(!notificationsAllowed(this)){
+            if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},55);
+            text.setText("Enable NOVA notifications, then tap local setup again.");return;
+        }
+        try{
+            String[] addresses=LocalMirror.addresses();
+            if(addresses.length==0){text.setText("Turn on phone hotspot or join a local Wi-Fi network first.");return;}
+            new AlertDialog.Builder(this).setTitle("Choose your hotspot / Wi-Fi IP")
+                .setItems(addresses,(d,index)->new AlertDialog.Builder(this).setTitle("Start private local mirroring?")
+                    .setMessage("Internet sharing and pending cloud SMS schedules will stop. The local laptop can view and, if approved, control the active screen session. Keep the pairing ticket private. Android will ask for screen capture consent.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Continue",(dialog,w)->job(()->{
+                        String ticket=LocalMirror.ticket(this,addresses[index]);localTicket=ticket;
+                        runOnUiThread(()->{
+                            if(isFinishing()||isDestroyed())return;
+                            pairingSetup=false;stopSharing(this);
+                            new AlertDialog.Builder(this).setTitle("Local pairing ticket")
+                                .setMessage(ticket+"\n\nCopy this privately to your laptop. Enable NOVA accessibility first if you want interactive controls.")
+                                .setNeutralButton("Copy ticket",(x,y)->{copyLocalTicket();localCapturePending=true;launchCapture(accessibilityEnabled());})
+                                .setPositiveButton("Start screen",(x,y)->{localCapturePending=true;launchCapture(accessibilityEnabled());})
+                                .setNegativeButton("Cancel",null).show();
+                        });
+                        return "Local pairing prepared. Choose Start screen or Copy ticket.";
+                    })).show()).show();
+        }catch(Exception e){text.setText("Local setup failed: "+e.getClass().getSimpleName());}
+    }
+    void copyLocalTicket(){
+        if(localTicket.isEmpty()){text.setText("Create a local pairing ticket first.");return;}
+        ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("NOVA local ticket",localTicket));
+        Toast.makeText(this,"Copied privately",Toast.LENGTH_SHORT).show();
     }
     @Override public void onCreate(Bundle saved){super.onCreate(saved);LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(24,24,24,24);ScrollView scroll=new ScrollView(this);scroll.addView(root);setContentView(scroll);
         TextView title=new TextView(this);title.setText("NOVA Remote Companion");title.setTextSize(24);root.addView(title);
@@ -319,6 +357,9 @@ public class MainActivity extends Activity {
         button(root,"Grant missing SMS / contacts / notification permissions",v->requestMissingPermissions());
         button(root,"Enable notification access (app names only)",v->startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
         button(root,"Enable accessibility for screen controls",v->startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        button(root,"Start LOCAL hotspot mirroring",v->localSetup());
+        button(root,"Copy local pairing ticket",v->copyLocalTicket());
+        button(root,"Revoke local pairing",v->{stopService(new Intent(this,ScreenService.class));prefs(this).edit().remove(LocalMirror.SECRET).remove(LocalMirror.ADDRESS).commit();localTicket="";text.setText("Local pairing revoked.");});
         button(root,"Start screen mirroring",v->startCapture());
         button(root,"Stop screen viewing",v->{ScreenService.controls=false;stopService(new Intent(this,ScreenService.class));});
         button(root,"Enable interactive controls for this screen session",v->{if(!ScreenService.active()){text.setText("Start a screen viewing session first.");return;}new AlertDialog.Builder(this).setMessage("Allow the approved laptop to tap, swipe and navigate during this screen session? You can stop it at any time.").setNegativeButton("Cancel",null).setPositiveButton("Allow",(d,w)->{ScreenService.controls=true;startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));}).show();});
@@ -337,7 +378,7 @@ public class MainActivity extends Activity {
             timer=Executors.newSingleThreadScheduledExecutor();timer.scheduleWithFixedDelay(()->{try{if(stopped||!sharingEnabled(this)||!notificationsAllowed(this)){stopSelf();return;}JSONObject s=session(this);if(!s.optBoolean("approved")){setSharing(this,false);stopSelf();return;}if(stopped||!sharingEnabled(this))return;RemoteCommands.poll(this,s);boolean activeScreen=ScreenService.active(),activeControl=activeScreen&&ScreenService.controls&&RemoteInput.current!=null,ready=ScreenService.ready();String capture=ScreenService.diagnostic();if(System.currentTimeMillis()-lastHeartbeat<15000&&activeScreen==lastScreen&&activeControl==lastControl&&ready==lastReady&&capture.equals(lastCapture))return;BatteryManager bm=getSystemService(BatteryManager.class);int battery=bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);if(battery<0||battery>100)battery=-1;JSONObject d=new JSONObject().put("model",Build.MODEL.substring(0,Math.min(Build.MODEL.length(),120))).put("battery",battery).put("screen",activeScreen).put("controls",activeControl).put("frameReady",ready).put("capture",capture).put("seen",new JSONObject().put(".sv","timestamp"));db(this,code(this),"/status","PUT",d.toString());lastHeartbeat=System.currentTimeMillis();lastScreen=activeScreen;lastControl=activeControl;lastReady=ready;lastCapture=capture;if(!stopped)nm.notify(17,notification(activeScreen?"Paired laptop connected • screen session active":"Paired laptop connected • background sharing active"));}catch(Exception e){if(!stopped)nm.notify(17,notification("Offline / retrying — open app to check pairing"));}},0,2,TimeUnit.SECONDS);
             return START_STICKY;}
         @Override public void onTimeout(int startId,int fgsType){stopSelf();resumeNotice(this);}
-        @Override public void onDestroy(){stopped=true;clearScreenRequest(this);stopService(new Intent(this,ScreenService.class));if(timer!=null)timer.shutdownNow();stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}
+        @Override public void onDestroy(){stopped=true;clearScreenRequest(this);if(!ScreenService.localActive())stopService(new Intent(this,ScreenService.class));if(timer!=null)timer.shutdownNow();stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}
         @Override public IBinder onBind(Intent i){return null;}
     }
 }

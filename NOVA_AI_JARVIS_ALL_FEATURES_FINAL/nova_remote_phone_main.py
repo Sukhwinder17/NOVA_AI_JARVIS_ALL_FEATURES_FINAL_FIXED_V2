@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QInputDialog, QComboBox, QHBoxLayout, QFileDialog, Q
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QToolBar, QMessageBox, QPlainTextEdit
 import main
 from core.scrcpy_viewer import ScrcpyDialog
+from core.local_mirror import LocalDialog
 
 HOST="https://nova-phone-connect.web.app/__/firebase/init.json"
 DB="https://nova-phone-connect-default-rtdb.asia-southeast1.firebasedatabase.app"
@@ -331,12 +332,17 @@ class RemoteNova(main.NovaWindow):
         super().__init__(orchestrator)
         self.remote_phone=RemoteDialog(self)
         self.fast_mirror=ScrcpyDialog(self)
+        self.local_mirror=LocalDialog(self)
         bar=QToolBar("Remote Phone",self);self.addToolBar(bar)
         self.remote_button=QPushButton("REMOTE PHONE");self.remote_button.clicked.connect(self.open_remote_phone);bar.addWidget(self.remote_button)
         fast=QPushButton("CONNECT PHONE · AUTO");fast.clicked.connect(self.open_fast_mirror);bar.addWidget(fast)
+        local=QPushButton("LOCAL HOTSPOT · NO ADB");local.clicked.connect(self.open_local_mirror);bar.addWidget(local)
         self.connection_mode=QLabel("Local / Internet");bar.addWidget(self.connection_mode)
         self.fast_mirror.mode_changed.connect(self.connection_mode.setText)
         self.fast_mirror.internet_requested.connect(self.internet_fallback)
+    def open_local_mirror(self):
+        self.local_mirror.show();self.local_mirror.raise_();self.local_mirror.activateWindow()
+        self.local_mirror.connect_saved()
     def open_fast_mirror(self):
         self.fast_mirror.show();self.fast_mirror.raise_();self.fast_mirror.activateWindow()
         self.fast_mirror.start_hybrid()

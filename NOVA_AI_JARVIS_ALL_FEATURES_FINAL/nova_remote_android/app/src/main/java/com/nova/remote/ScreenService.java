@@ -15,12 +15,16 @@ public class ScreenService extends Service {
     MediaProjection projection;VirtualDisplay display;ImageReader reader;HandlerThread thread;Handler worker;
     volatile String latest;volatile long frameAt;volatile String captureError="Waiting for first image";int captureWidth,captureHeight;
     BroadcastReceiver screenState;
+    volatile boolean localMode=false;
+    volatile String localStatus="";
+    LocalMirror localServer;
+    static boolean localActive(){ScreenService s=current;return s!=null&&s.localMode;}
     static boolean ready(){ScreenService s=current;return active()&&unlocked()&&matchingDisplay()&&s!=null&&s.latest!=null;}
     static String diagnostic(){ScreenService s=current;if(!active()||s==null)return "Capture not running";if(!unlocked())return "Unlock phone";if(!matchingDisplay())return "Display rotated; restart capture";return s.latest==null?s.captureError:"Frame available";}
     static android.util.DisplayMetrics metrics(Context c){android.util.DisplayMetrics dm=new android.util.DisplayMetrics();c.getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealMetrics(dm);return dm;}
     static boolean unlocked(){ScreenService s=current;return s!=null&&!s.getSystemService(KeyguardManager.class).isKeyguardLocked();}
     static boolean matchingDisplay(){ScreenService s=current;if(s==null)return false;android.util.DisplayMetrics dm=metrics(s);return dm.widthPixels==s.captureWidth&&dm.heightPixels==s.captureHeight;}
-    static boolean active(){ScreenService s=current;return s!=null&&MainActivity.sharingEnabled(s)&&MainActivity.notificationsAllowed(s);}
+    static boolean active(){ScreenService s=current;return s!=null&&(s.localMode||MainActivity.sharingEnabled(s))&&MainActivity.notificationsAllowed(s);}
     static String frame()throws Exception{
         ScreenService s=current;if(!ready()||s==null)throw new Exception(diagnostic());
         // MediaProjection may produce no new buffers for an unchanged screen.
@@ -30,11 +34,12 @@ public class ScreenService extends Service {
     @Override public int onStartCommand(Intent i,int flags,int id){
         if(i!=null&&"STOP".equals(i.getAction())){controls=false;stopSelf();return START_NOT_STICKY;}
         if(projection!=null)return START_NOT_STICKY;
-        if(i==null||!MainActivity.sharingEnabled(this)||!MainActivity.notificationsAllowed(this)){stopSelf();return START_NOT_STICKY;}
+        if(i==null||(!i.getBooleanExtra("local",false)&&!MainActivity.sharingEnabled(this))||!MainActivity.notificationsAllowed(this)){stopSelf();return START_NOT_STICKY;}
+        localMode=i.getBooleanExtra("local",false);
         NotificationManager nm=getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("nova_screen","NOVA screen sharing",NotificationManager.IMPORTANCE_DEFAULT));
         PendingIntent stop=PendingIntent.getService(this,32,new Intent(this,ScreenService.class).setAction("STOP"),PendingIntent.FLAG_IMMUTABLE);
-        startForeground(32,new Notification.Builder(this,"nova_screen").setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("NOVA screen sharing").setContentText("Screen sharing active. Tap Stop to end the session.").addAction(android.R.drawable.ic_menu_close_clear_cancel,"Stop",stop).setOngoing(true).build());
+        startForeground(32,new Notification.Builder(this,"nova_screen").setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("NOVA screen sharing").setContentText(localMode?"Local hotspot mirroring active. Tap Stop to end.":"Screen sharing active. Tap Stop to end the session.").addAction(android.R.drawable.ic_menu_close_clear_cancel,"Stop",stop).setOngoing(true).build());
         Intent data=i.getParcelableExtra("capture");
         if(data==null){stopSelf();return START_NOT_STICKY;}
         try{
@@ -46,10 +51,10 @@ public class ScreenService extends Service {
             },worker);
             android.util.DisplayMetrics dm=metrics(this);
             int width=dm.widthPixels,height=dm.heightPixels;captureWidth=width;captureHeight=height;
-            float scale=Math.min(1f,640f/Math.max(width,height));int w=Math.max(1,Math.round(width*scale)),h=Math.max(1,Math.round(height*scale));
+            float scale=Math.min(1f,(localMode?960f:640f)/Math.max(width,height));int w=Math.max(1,Math.round(width*scale)),h=Math.max(1,Math.round(height*scale));
             reader=ImageReader.newInstance(w,h,PixelFormat.RGBA_8888,2);
             reader.setOnImageAvailableListener(r->{try(Image image=r.acquireLatestImage()){
-                if(image==null||!active()||SystemClock.elapsedRealtime()-frameAt<700)return;
+                if(image==null||!active()||SystemClock.elapsedRealtime()-frameAt<(localMode?125:700))return;
                 Image.Plane p=image.getPlanes()[0];int padded=p.getRowStride()/p.getPixelStride();
                 if(!unlocked()){latest=null;return;}
                 // The final image row need not contain stride padding. Copy only actual pixels.
@@ -67,7 +72,7 @@ public class ScreenService extends Service {
                     crop.copyPixelsFromBuffer(packed);
                     ByteArrayOutputStream out=new ByteArrayOutputStream();crop.compress(Bitmap.CompressFormat.JPEG,55,out);
                     String encoded=Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP);
-                    if(encoded.length()<=175000&&active()&&unlocked()){latest=encoded;frameAt=SystemClock.elapsedRealtime();captureError="";}
+                    if(encoded.length()<=(localMode?500000:175000)&&active()&&unlocked()){latest=encoded;frameAt=SystemClock.elapsedRealtime();captureError="";}
                     else captureError="Image unavailable or too large";
                 }finally{crop.recycle();}
             }catch(Exception e){captureError="Capture error: "+e.getClass().getSimpleName();android.util.Log.w("NOVA_SCREEN",captureError,e);}},worker);
@@ -76,12 +81,14 @@ public class ScreenService extends Service {
             IntentFilter filter=new IntentFilter(Intent.ACTION_SCREEN_OFF);
             if(Build.VERSION.SDK_INT>=33)registerReceiver(screenState,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(screenState,filter);
             display=projection.createVirtualDisplay("NOVA screen",w,h,dm.densityDpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,reader.getSurface(),null,worker);
+            if(localMode){String address=MainActivity.prefs(this).getString(LocalMirror.ADDRESS,""),secret=MainActivity.prefs(this).getString(LocalMirror.SECRET,"");if(!secret.matches("[a-f0-9]{32}"))throw new IllegalStateException("Local pairing missing");localServer=new LocalMirror(this,address,secret);localServer.start();}
             // The OS projection token remains valid only for this approved session.
             // Stop explicitly, on link shutdown, or on MediaProjection.Callback.onStop().
         }catch(Exception e){stopSelf();}
         return START_NOT_STICKY;
     }
     @Override public void onDestroy(){
+        if(localServer!=null)localServer.close();
         controls=false;current=null;latest=null;
         if(screenState!=null){try{unregisterReceiver(screenState);}catch(Exception ignored){}}
         if(display!=null)display.release();if(reader!=null)reader.close();if(projection!=null)projection.stop();if(thread!=null)thread.quitSafely();
