@@ -5,7 +5,7 @@ from urllib.request import Request, urlopen
 from urllib.parse import urlencode
 from urllib.error import HTTPError
 import win32crypt
-from PyQt6.QtCore import QObject, pyqtSignal, QTimer
+from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot, QTimer, Qt
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QToolBar, QMessageBox, QPlainTextEdit
 import main
 
@@ -43,13 +43,16 @@ class Bridge:
     def auth(self):
         if self.token and time.monotonic()<self.expiry:return
         if not self.key:
+            print('[Remote Phone] Loading Firebase configuration',flush=True)
             c=http(HOST)
             if c.get("projectId")!="nova-phone-connect":raise RuntimeError("Unexpected Firebase project")
             self.key=c["apiKey"]
         if self.profile.get("refresh"):
+            print("[Remote Phone] Refreshing laptop authentication",flush=True)
             j=http("https://securetoken.googleapis.com/v1/token?"+urlencode({"key":self.key}),"POST",{"grant_type":"refresh_token","refresh_token":self.profile["refresh"]},True)
             self.profile.update(refresh=j["refresh_token"],uid=j["user_id"]);self.token=j["id_token"]
         else:
+            print("[Remote Phone] Creating laptop authentication",flush=True)
             j=http("https://identitytoolkit.googleapis.com/v1/accounts:signUp?"+urlencode({"key":self.key}),"POST",{"returnSecureToken":True})
             self.profile.update(refresh=j["refreshToken"],uid=j["localId"]);self.token=j["idToken"]
         self.expiry=time.monotonic()+3000;self.save()
@@ -60,6 +63,7 @@ class Bridge:
     def pair(self,code):
         self.auth()
         try:
+            print("[Remote Phone] Submitting pairing request",flush=True)
             self.db(code,"/peer","PUT",self.profile["uid"])
         except RuntimeError as original:
             # A previous request might have been accepted before local saving.
@@ -68,6 +72,7 @@ class Bridge:
                 if not existing or existing.get("peer")!=self.profile["uid"]:raise original
             except Exception:
                 raise original from None
+        print("[Remote Phone] Firebase accepted pairing request",flush=True)
         self.profile["code"]=code;self.save()
         return "Connection requested.\nLaptop identity: "+self.profile["uid"]+"\nCompare this on the phone and approve, then start sharing."
     def status(self):
@@ -98,12 +103,12 @@ class RemoteDialog(QDialog):
         self.output.setStyleSheet("QPlainTextEdit { background-color: #08131c; color: #e7fdff; border: 1px solid #155066; padding: 8px; font-size: 13px; selection-background-color: #155066; selection-color: white; }")
         self.output.setPlainText("Ready. Create a fresh invitation on your phone, paste it above, then request connection.")
         self.state_label=QLabel("Ready");self.state_label.setWordWrap(True);self.state_label.setStyleSheet("color: #aaf5ff; font-size: 13px;");layout.addWidget(self.state_label)
-        self.bridge=None;self.busy=False;self.bus=Bus(self);self.bus.result.connect(self.done)
+        self.bridge=None;self.busy=False;self.bus=Bus(self);self.bus.result.connect(self.on_worker_result, Qt.ConnectionType.QueuedConnection)
         self.buttons=[];self.operation="";self.auto_enabled=True
         for label,fn in [("Request connection",self.pair),("Reconnect / refresh status",self.refresh),("Forget local pairing",self.forget)]:
-            b=QPushButton(label);b.clicked.connect(fn);layout.addWidget(b);self.buttons.append(b)
+            b=QPushButton(label);b.setAutoDefault(False);b.setDefault(False);b.clicked.connect(fn);layout.addWidget(b);self.buttons.append(b)
         self.code.returnPressed.connect(self.pair)
-        self.timer=QTimer(self);self.timer.timeout.connect(self.auto_refresh);self.timer.start(15000)
+        self.timer=QTimer(self);self.timer.setTimerType(Qt.TimerType.CoarseTimer);self.timer.timeout.connect(self.auto_refresh);self.timer.start(15000)
     def run(self,fn,operation="refresh"):
         if self.busy:return
         self.busy=True;self.operation=operation
@@ -119,7 +124,8 @@ class RemoteDialog(QDialog):
             except Exception as e:answer="Error: "+str(e)
             self.bus.result.emit(answer)
         threading.Thread(target=work,daemon=True).start()
-    def done(self,s):
+    @pyqtSlot(str)
+    def on_worker_result(self,s):
         self.busy=False;self.output.setPlainText(s)
         self.state_label.setText("Request failed - see details above." if s.startswith("Error:") else s.splitlines()[0])
         print("[Remote Phone] "+s.splitlines()[0],flush=True)
