@@ -10,6 +10,7 @@ from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QInputDialog, QComboBox, QHBoxLayout, QFileDialog, QSizePolicy
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QToolBar, QMessageBox, QPlainTextEdit
 import main
+from core.scrcpy_viewer import ScrcpyDialog
 
 HOST="https://nova-phone-connect.web.app/__/firebase/init.json"
 DB="https://nova-phone-connect-default-rtdb.asia-southeast1.firebasedatabase.app"
@@ -161,6 +162,7 @@ class RemoteDialog(QDialog):
         self.screen.setMinimumSize(240,240);self.screen.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
         self.frame_image=None
         start_screen=QPushButton("Start Screen Mirroring");start_screen.clicked.connect(self.request_screen);viewer.addWidget(start_screen);self.buttons.append(start_screen)
+        fast=QPushButton("Fast Mirror (authorized ADB)");fast.clicked.connect(parent.open_fast_mirror);viewer.addWidget(fast)
         row=QHBoxLayout()
         for name,fn in [("Refresh screen",lambda:self.send_command("frame",{})),("Save screenshot",self.save_screen),("Live preview",self.toggle_preview),("Full screen",self.toggle_fullscreen)]:
             b=QPushButton(name);b.clicked.connect(fn);row.addWidget(b);self.buttons.append(b)
@@ -328,8 +330,13 @@ class RemoteNova(main.NovaWindow):
     def __init__(self,orchestrator):
         super().__init__(orchestrator)
         self.remote_phone=RemoteDialog(self)
+        self.fast_mirror=ScrcpyDialog(self)
         bar=QToolBar("Remote Phone",self);self.addToolBar(bar)
         self.remote_button=QPushButton("REMOTE PHONE");self.remote_button.clicked.connect(self.open_remote_phone);bar.addWidget(self.remote_button)
+        fast=QPushButton("FAST MIRROR · scrcpy");fast.clicked.connect(self.open_fast_mirror);bar.addWidget(fast)
+    def open_fast_mirror(self):
+        self.fast_mirror.show();self.fast_mirror.raise_();self.fast_mirror.activateWindow()
+        self.fast_mirror.refresh_devices()
     def open_remote_phone(self):
         self.remote_phone.show()
         self.remote_phone.raise_()
