@@ -95,17 +95,23 @@ class RemoteDialog(QDialog):
         layout=QVBoxLayout(self);layout.addWidget(QLabel("Internet-connected native companion — battery/status pilot"))
         self.code=QLineEdit();self.code.setPlaceholderText("32-character invitation from Android app");layout.addWidget(self.code)
         self.output=QPlainTextEdit();self.output.setReadOnly(True);layout.addWidget(self.output)
+        self.output.setStyleSheet("QPlainTextEdit { background-color: #08131c; color: #e7fdff; border: 1px solid #155066; padding: 8px; font-size: 13px; selection-background-color: #155066; selection-color: white; }")
+        self.output.setPlainText("Ready. Create a fresh invitation on your phone, paste it above, then request connection.")
+        self.state_label=QLabel("Ready");self.state_label.setWordWrap(True);self.state_label.setStyleSheet("color: #aaf5ff; font-size: 13px;");layout.addWidget(self.state_label)
         self.bridge=None;self.busy=False;self.bus=Bus(self);self.bus.result.connect(self.done)
         self.buttons=[];self.operation="";self.auto_enabled=True
         for label,fn in [("Request connection",self.pair),("Reconnect / refresh status",self.refresh),("Forget local pairing",self.forget)]:
             b=QPushButton(label);b.clicked.connect(fn);layout.addWidget(b);self.buttons.append(b)
+        self.code.returnPressed.connect(self.pair)
         self.timer=QTimer(self);self.timer.timeout.connect(self.auto_refresh);self.timer.start(15000)
-        self.refresh()
     def run(self,fn,operation="refresh"):
         if self.busy:return
         self.busy=True;self.operation=operation
         for b in self.buttons:b.setEnabled(False)
-        if operation=="pair":self.output.setPlainText("Sending connection request to Firebase...")
+        self.state_label.setText("Connecting to Firebase..." if operation=="pair" else "Checking saved pairing..." if operation=="refresh" else "Forgetting local pairing...")
+        if operation=="pair":
+            self.output.setPlainText("Sending connection request to Firebase...")
+            print("[Remote Phone] Sending connection request",flush=True)
         def work():
             try:
                 if self.bridge is None:self.bridge=Bridge()
@@ -115,6 +121,8 @@ class RemoteDialog(QDialog):
         threading.Thread(target=work,daemon=True).start()
     def done(self,s):
         self.busy=False;self.output.setPlainText(s)
+        self.state_label.setText("Request failed - see details above." if s.startswith("Error:") else s.splitlines()[0])
+        print("[Remote Phone] "+s.splitlines()[0],flush=True)
         for b in self.buttons:b.setEnabled(True)
         if self.operation=="pair":
             self.auto_enabled=not s.startswith("Error:")
@@ -122,26 +130,33 @@ class RemoteDialog(QDialog):
         self.operation=""
     def pair(self):
         code=self.code.text().strip().lower()
-        if not re.fullmatch(r"[a-f0-9]{32}",code):self.output.setPlainText("Enter full invitation.");return
+        if not re.fullmatch(r"[a-f0-9]{32}",code):
+            self.output.setPlainText("Enter the full 32-character invitation. Create a new one if expired.")
+            self.state_label.setText("Invalid invitation format")
+            return
         if self.busy:return
         self.auto_enabled=False
         self.run(lambda b:b.pair(code),"pair")
     def auto_refresh(self):
-        if self.auto_enabled and not self.code.text().strip() and self.bridge is not None and self.bridge.profile.get("code"):
+        if self.isVisible() and self.auto_enabled and not self.code.text().strip() and self.bridge is not None and self.bridge.profile.get("code"):
             self.refresh()
     def refresh(self):
         self.auto_enabled=True
         self.run(lambda b:b.status())
     def forget(self):
         if QMessageBox.question(self,"Forget","Forget saved pairing on this laptop? Also revoke it on the phone.")==QMessageBox.StandardButton.Yes:
-            self.run(lambda b:b.forget())
+            self.run(lambda b:b.forget(),"forget")
 
 class RemoteNova(main.NovaWindow):
     def __init__(self,orchestrator):
         super().__init__(orchestrator)
         self.remote_phone=RemoteDialog(self)
         bar=QToolBar("Remote Phone",self);self.addToolBar(bar)
-        b=QPushButton("REMOTE PHONE");b.clicked.connect(self.remote_phone.show);bar.addWidget(b)
+        b=QPushButton("REMOTE PHONE");b.clicked.connect(self.open_remote_phone);bar.addWidget(b)
+    def open_remote_phone(self):
+        self.remote_phone.show()
+        self.remote_phone.raise_()
+        self.remote_phone.activateWindow()
 if __name__=="__main__":
     main.NovaWindow=RemoteNova
     raise SystemExit(main.main())
