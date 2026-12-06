@@ -333,10 +333,22 @@ class RemoteNova(main.NovaWindow):
         self.fast_mirror=ScrcpyDialog(self)
         bar=QToolBar("Remote Phone",self);self.addToolBar(bar)
         self.remote_button=QPushButton("REMOTE PHONE");self.remote_button.clicked.connect(self.open_remote_phone);bar.addWidget(self.remote_button)
-        fast=QPushButton("CONNECT & CONTROL PHONE");fast.clicked.connect(self.open_fast_mirror);bar.addWidget(fast)
+        fast=QPushButton("CONNECT PHONE · AUTO");fast.clicked.connect(self.open_fast_mirror);bar.addWidget(fast)
+        self.connection_mode=QLabel("Local / Internet");bar.addWidget(self.connection_mode)
+        self.fast_mirror.mode_changed.connect(self.connection_mode.setText)
+        self.fast_mirror.internet_requested.connect(self.internet_fallback)
     def open_fast_mirror(self):
         self.fast_mirror.show();self.fast_mirror.raise_();self.fast_mirror.activateWindow()
-        self.fast_mirror.one_click()
+        self.fast_mirror.start_hybrid()
+    def internet_fallback(self,reason):
+        self.connection_mode.setText("Internet mode · checking")
+        if PROFILE.exists():
+            self.open_remote_phone()
+            self.remote_phone.auto_screen=True;self.remote_phone.next_status=0
+            self.remote_phone.refresh()
+            self.remote_phone.state_label.setText(reason+" Checking saved internet pairing...")
+        else:
+            self.fast_mirror.state.setText(reason+" No saved internet pairing; open REMOTE PHONE to pair, or set up local ADB.")
     def open_remote_phone(self):
         self.remote_phone.show()
         self.remote_phone.raise_()

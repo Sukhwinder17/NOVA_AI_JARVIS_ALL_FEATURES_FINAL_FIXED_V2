@@ -7,7 +7,7 @@ import shutil
 import ipaddress
 import re
 from pathlib import Path
-from PyQt6.QtCore import QProcess, QProcessEnvironment, Qt, QSettings, QTimer
+from PyQt6.QtCore import QProcess, QProcessEnvironment, Qt, QSettings, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
     QPlainTextEdit, QLineEdit, QMessageBox, QFormLayout,
@@ -57,6 +57,8 @@ def private_endpoint(value):
 
 
 class ScrcpyDialog(QDialog):
+    mode_changed = pyqtSignal(str)
+    internet_requested = pyqtSignal(str)
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("NOVA | Fast Android Mirror")
@@ -79,6 +81,8 @@ class ScrcpyDialog(QDialog):
         layout.addLayout(row)
         self.settings = QSettings("NOVA", "FastMirror")
         self.auto_launch = False
+        self.hybrid = False
+        self.stopping = False
         self.stage = "devices"
         self.pending_code = ""
         self.pending_connect = ""
@@ -106,6 +110,17 @@ class ScrcpyDialog(QDialog):
         self.connect_button.clicked.connect(self.one_click)
         setup_row.addWidget(self.pair_button);setup_row.addWidget(self.connect_button)
         layout.addLayout(setup_row)
+        self.internet_button = QPushButton("Use internet companion")
+        self.internet_button.clicked.connect(lambda: self.internet_requested.emit("Internet mode selected"))
+        layout.addWidget(self.internet_button)
+        self.mode_label = QLabel("Connection mode: Not connected")
+        layout.addWidget(self.mode_label)
+        self.mode_changed.connect(lambda mode: self.mode_label.setText("Connection mode: " + mode))
+        guide = QLabel("Offline: use an authorized USB cable, trusted Wi-Fi, or a laptop hotspot. "
+                       "No internet is needed for scrcpy. For a hotspot, turn it on in Windows and join it on Android first. "
+                       "Airplane mode works over USB, or Wi-Fi if you turn it back on. "
+                       "Internet fallback uses the separately paired NOVA companion.")
+        guide.setWordWrap(True);layout.addWidget(guide)
         self.quality = QComboBox()
         self.quality.addItem("Balanced • up to 60 FPS / 4 Mbps", ("1280", "60", "4M"))
         self.quality.addItem("Slow network • up to 30 FPS / 2 Mbps", ("800", "30", "2M"))
@@ -143,6 +158,20 @@ class ScrcpyDialog(QDialog):
         self.pair_button.setEnabled(not running and not probing)
         self.connect_button.setEnabled(not running and not probing)
 
+    def fallback(self, reason):
+        self.auto_launch = False
+        self.mode_changed.emit("Local unavailable")
+        self.state.setText(reason)
+        self.sync_buttons()
+        if self.hybrid and not self.stopping:
+            self.hybrid = False
+            self.internet_requested.emit(reason)
+
+    def start_hybrid(self):
+        self.hybrid = True
+        self.stopping = False
+        self.one_click()
+
     def prepare_tools(self):
         self.scrcpy = find_scrcpy()
         self.adb = find_adb(self.scrcpy)
@@ -155,7 +184,7 @@ class ScrcpyDialog(QDialog):
     def run_probe(self, stage, args):
         self.stage = stage
         self.probe.start(self.adb, args)
-        self.probe_timeout.start(20000)
+        self.probe_timeout.start(8000 if stage in ("devices", "connect") and self.hybrid else 20000)
         self.sync_buttons()
 
     def probe_started(self):
@@ -169,7 +198,7 @@ class ScrcpyDialog(QDialog):
         self.auto_launch = False
         self.stage = "aborted"
         self.probe.kill()
-        self.state.setText("ADB timed out. Check wireless debugging and the displayed ports.")
+        self.fallback("Local connection timed out. Check wireless debugging and the displayed ports.")
 
     def pair_wireless(self):
         if self.probe.state() != QProcess.ProcessState.NotRunning or self.player.state() != QProcess.ProcessState.NotRunning:
@@ -185,6 +214,7 @@ class ScrcpyDialog(QDialog):
         except ValueError as exc:
             self.state.setText(str(exc));return
         if not self.prepare_tools():return
+        self.hybrid = False
         self.pending_code = code
         self.pair_code.clear()
         self.pending_connect = endpoint
@@ -196,8 +226,10 @@ class ScrcpyDialog(QDialog):
     def one_click(self):
         if self.probe.state() != QProcess.ProcessState.NotRunning or self.player.state() != QProcess.ProcessState.NotRunning:
             return
-        if not self.prepare_tools():return
+        if not self.prepare_tools():
+            self.fallback("Local mirroring tools not available. Install scrcpy to enable offline mirroring.");return
         self.auto_launch = True
+        self.mode_changed.emit("Checking local devices")
         self.attempted_saved = False
         self.state.setText("Looking for your remembered authorized phone...")
         self.run_probe("devices", ["devices", "-l"])
@@ -223,8 +255,8 @@ class ScrcpyDialog(QDialog):
                 self.settings.setValue("serial", self.pending_connect)
                 self.run_probe("devices", ["devices", "-l"])
                 return
-            self.auto_launch = False
-            self.state.setText("Could not reach the phone. Check the connection IP:port and network.")
+            self.fallback("Could not reach the remembered phone on the local network.")
+            return
         self.sync_buttons()
 
     def refresh_devices(self):
@@ -237,13 +269,13 @@ class ScrcpyDialog(QDialog):
             self.state.setText("scrcpy or ADB not found. Install using the command above, then restart NOVA.")
             self.sync_buttons(); return
         self.state.setText("Checking authorized ADB devices...")
+        self.hybrid = False
         self.auto_launch = False
         self.run_probe("devices", ["devices", "-l"])
 
     def probe_error(self, _):
         self.probe_timeout.stop();self.pending_code = "";self.auto_launch = False
-        self.state.setText("Could not run ADB: " + self.probe.errorString())
-        self.sync_buttons()
+        self.fallback("Could not run ADB: " + self.probe.errorString())
 
     def devices_done(self, exit_code, _):
         result = bytes(self.probe.readAllStandardOutput()).decode("utf-8", "replace")
@@ -269,6 +301,8 @@ class ScrcpyDialog(QDialog):
                     self.attempted_saved = True;self.pending_connect = endpoint
                     self.run_probe("connect", ["connect", endpoint]);return
             self.auto_launch = False
+            if not self.devices.count():
+                self.fallback("No reachable authorized USB or wireless ADB device.");return
         self.state.setText("Select your authorized phone, then Start fast mirror." if self.devices.count()
                            else "No authorized device. Connect USB or use Android Wireless debugging; accept the phone's authorization prompt.")
         self.sync_buttons()
@@ -279,9 +313,13 @@ class ScrcpyDialog(QDialog):
         serial = self.devices.currentData()
         if not serial or not self.scrcpy or not self.adb:
             return
+        self.stopping = False
         self.settings.setValue("serial", str(serial))
-        try:self.settings.setValue("endpoint", private_endpoint(str(serial)))
-        except ValueError:pass
+        try:
+            self.settings.setValue("endpoint", private_endpoint(str(serial)))
+            self.mode_changed.emit("Direct IP / local Wi-Fi or private VPN")
+        except ValueError:
+            self.mode_changed.emit("Wireless ADB" if "._adb-tls-connect._tcp" in str(serial) else "USB / authorized ADB")
         size, fps, bitrate = self.quality.currentData()
         env = QProcessEnvironment.systemEnvironment()
         env.insert("ADB", self.adb)
@@ -303,16 +341,21 @@ class ScrcpyDialog(QDialog):
     def player_done(self, code, _):
         self.player_log()
         self.state.setText("Mirror closed." if code == 0 else f"Mirror exited ({code}). Check output and ADB connection.")
+        self.mode_changed.emit("Disconnected")
         self.sync_buttons()
+        if code != 0 and self.hybrid and not self.stopping:self.fallback("Local mirror stopped unexpectedly.")
 
     def player_error(self, _):
-        self.state.setText("Could not launch scrcpy: " + self.player.errorString())
-        self.sync_buttons()
+        self.fallback("Could not launch scrcpy: " + self.player.errorString())
 
     def stop_mirror(self):
+        self.stopping = True;self.hybrid = False
         if self.player.state() != QProcess.ProcessState.NotRunning:
             self.player.terminate()
 
     def closeEvent(self, event):
         self.stop_mirror()
+        self.auto_launch = False;self.pending_code = ""
+        if self.probe.state() != QProcess.ProcessState.NotRunning:
+            self.stage = "aborted";self.probe_timeout.stop();self.probe.kill()
         super().closeEvent(event)
