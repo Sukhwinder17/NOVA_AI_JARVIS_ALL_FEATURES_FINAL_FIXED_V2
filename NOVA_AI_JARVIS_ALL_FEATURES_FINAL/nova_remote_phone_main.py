@@ -160,15 +160,20 @@ class RemoteDialog(QDialog):
         self.screen=PhoneScreen("Phone screen — approve capture on Android first");self.screen.gesture.connect(lambda a:self.send_command("swipe" if "x2" in a else "tap",a));self.screen.setAlignment(Qt.AlignmentFlag.AlignCenter);layout.addWidget(self.screen)
         self.screen.setMinimumHeight(100)
         self.frame_image=None
+        start_screen=QPushButton("Start Screen Mirroring");start_screen.clicked.connect(self.request_screen);layout.addWidget(start_screen);self.buttons.append(start_screen)
         row=QHBoxLayout()
         for name,fn in [("Refresh screen",lambda:self.send_command("frame",{})),("Save screenshot",self.save_screen),("Live preview",self.toggle_preview),("Full screen",self.toggle_fullscreen)]:
             b=QPushButton(name);b.clicked.connect(fn);row.addWidget(b);self.buttons.append(b)
         layout.addLayout(row)
-        self.preview=False;self.auto_screen=True;self.next_preview=0
+        self.preview=False;self.auto_screen=True;self.next_preview=0;self.approval_until=0
         self.preview_timer=QTimer(self);self.preview_timer.timeout.connect(self.preview_tick);self.preview_timer.start(2500)
         self.code.returnPressed.connect(self.pair)
         self.timer=QTimer(self);self.timer.setTimerType(Qt.TimerType.CoarseTimer);self.timer.timeout.connect(self.auto_refresh);self.timer.start(15000)
         QTimer.singleShot(0,self.auto_refresh)
+    def request_screen(self):
+        if self.busy:return
+        self.auto_screen=True;self.preview=False;self.next_preview=0;self.approval_until=0
+        self.run(lambda b:b.command("request_screen",{}),"screen_request")
     def toggle_fullscreen(self):
         if self.isFullScreen():self.showNormal()
         else:self.showFullScreen()
@@ -176,7 +181,7 @@ class RemoteDialog(QDialog):
         super().showEvent(event)
         if self.auto_screen:QTimer.singleShot(0,self.refresh)
     def hideEvent(self,event):
-        self.preview=False;self.frame_image=None;self.screen.clear();self.screen.setText("Phone screen — approve capture on Android first")
+        self.approval_until=0;self.preview=False;self.frame_image=None;self.screen.clear();self.screen.setText("Phone screen — approve capture on Android first")
         super().hideEvent(event)
     def toggle_preview(self):
         self.preview=not self.preview;self.auto_screen=self.preview;self.next_preview=0
@@ -219,7 +224,7 @@ class RemoteDialog(QDialog):
         if self.busy:return
         self.busy=True;self.operation=operation
         for b in self.buttons:b.setEnabled(False)
-        self.state_label.setText("Connecting to Firebase..." if operation=="pair" else "Checking saved pairing..." if operation=="refresh" else "Forgetting local pairing...")
+        self.state_label.setText("Connecting to Firebase..." if operation=="pair" else "Checking saved pairing..." if operation=="refresh" else "Requesting screen mirroring..." if operation=="screen_request" else "Running phone command..." if operation in ("command","frame") else "Forgetting local pairing...")
         if operation=="pair":
             self.output.setPlainText("Sending connection request to Firebase...")
             print("[Remote Phone] Sending connection request",flush=True)
@@ -243,10 +248,18 @@ class RemoteDialog(QDialog):
             except Exception:s="Error: invalid screen image"
         if self.operation=="frame" and s.startswith("Error:"):
             self.next_preview=time.monotonic()+8;self.screen.clear();self.screen.setText("Screen unavailable — waiting for active approved session");self.frame_image=None
+        if self.operation=="screen_request":
+            if s=="SCREEN_ACTIVE":
+                self.preview=self.isVisible();s="Screen session already active. Connecting viewer."
+            elif s=="APPROVAL_PENDING":
+                self.approval_until=time.monotonic()+120
+                self.screen.setText("Tap the NOVA screen approval notification on your phone.")
+                s="Approval request sent to your phone. Viewer will connect once approved."
         if self.operation=="refresh" and self.isVisible() and self.auto_screen and "Screen: ACTIVE" in s:
-            self.preview=True
+            self.preview=True;self.approval_until=0
         if self.operation=="refresh" and "Screen: Not active" in s:
-            self.preview=False;self.frame_image=None;self.screen.clear();self.screen.setText("Start screen mirroring on the phone")
+            self.preview=False;self.frame_image=None;self.screen.clear()
+            self.screen.setText("Waiting for phone approval..." if time.monotonic()<self.approval_until else "Click Start Screen Mirroring to request approval.")
         self.output.setPlainText(s)
         self.state_label.setText("Request failed - see details above." if s.startswith("Error:") else s.splitlines()[0])
         if self.operation in ("refresh","pair","forget"):print("[Remote Phone] "+s.splitlines()[0],flush=True)

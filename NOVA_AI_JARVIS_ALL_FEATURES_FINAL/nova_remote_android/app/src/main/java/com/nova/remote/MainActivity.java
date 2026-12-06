@@ -68,8 +68,57 @@ public class MainActivity extends Activity {
                 .setContentTitle("NOVA sharing paused").setContentText("Open NOVA to resume your approved connection.")
                 .setContentIntent(open).setAutoCancel(true).build());
     }
+    static final String SCREEN_REQUEST_ACTION="com.nova.remote.APPROVE_SCREEN_REQUEST";
+    static final String SCREEN_REQUEST_CHANNEL="nova_screen_requests";
+    static final int SCREEN_REQUEST_NOTIFICATION=34;
+    static synchronized void clearScreenRequest(Context c){
+        prefs(c).edit().remove("screen_request_nonce").remove("screen_request_pair").remove("screen_request_expiry").commit();
+        c.getSystemService(NotificationManager.class).cancel(SCREEN_REQUEST_NOTIFICATION);
+    }
+    static synchronized String requestScreen(Context c)throws Exception{
+        if(!sharingEnabled(c)||!notificationsAllowed(c))throw new IOException("Phone sharing or notifications are disabled.");
+        if(ScreenService.active())return "SCREEN_ACTIVE";
+        NotificationManager nm=c.getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(SCREEN_REQUEST_CHANNEL,"NOVA screen approval requests",NotificationManager.IMPORTANCE_HIGH));
+        if(nm.getNotificationChannel(SCREEN_REQUEST_CHANNEL).getImportance()==NotificationManager.IMPORTANCE_NONE)
+            throw new IOException("Enable NOVA screen approval notifications on the phone.");
+        long now=System.currentTimeMillis();
+        if(prefs(c).getLong("screen_request_expiry",0)>now&&code(c).equals(prefs(c).getString("screen_request_pair","")))return "APPROVAL_PENDING";
+        String nonce=token();
+        if(!prefs(c).edit().putString("screen_request_nonce",nonce).putString("screen_request_pair",code(c)).putLong("screen_request_expiry",now+120000).commit())
+            throw new IOException("Unable to save screen approval request.");
+        Intent open=new Intent(c,MainActivity.class).setAction(SCREEN_REQUEST_ACTION).putExtra("nonce",nonce).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent click=PendingIntent.getActivity(c,34,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+        nm.notify(SCREEN_REQUEST_NOTIFICATION,new Notification.Builder(c,SCREEN_REQUEST_CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("NOVA: laptop requests screen sharing")
+            .setContentText("Tap to review and approve screen mirroring. Request expires in 2 minutes.")
+            .setContentIntent(click).setAutoCancel(true).setTimeoutAfter(120000).setVisibility(Notification.VISIBILITY_PRIVATE).build());
+        return "APPROVAL_PENDING";
+    }
+    static synchronized boolean consumeScreenRequest(Context c,String nonce){
+        boolean valid=nonce!=null&&nonce.equals(prefs(c).getString("screen_request_nonce",""))&&sharingEnabled(c)
+            &&code(c).equals(prefs(c).getString("screen_request_pair",""))&&prefs(c).getLong("screen_request_expiry",0)>System.currentTimeMillis();
+        if(valid)clearScreenRequest(c);
+        return valid;
+    }
+    void handleScreenRequest(Intent intent){
+        if(intent==null||!SCREEN_REQUEST_ACTION.equals(intent.getAction()))return;
+        String nonce=intent.getStringExtra("nonce");
+        intent.setAction(null);intent.removeExtra("nonce");
+        if(!consumeScreenRequest(this,nonce)){text.setText("Screen request expired or sharing stopped. Request again from NOVA.");return;}
+        if(busy){text.setText("Finish the current operation and request screen sharing again.");return;}
+        final String pair=code(this);
+        job(()->{
+            if(!sharingEnabled(this)||!pair.equals(code(this))||!session(this).optBoolean("approved"))return "Screen request no longer authorized.";
+            runOnUiThread(()->{
+                if(!isFinishing()&&!isDestroyed()&&sharingEnabled(this)&&pair.equals(code(this)))startCapture();
+            });
+            return "Review the screen sharing request. Android will ask for capture approval.";
+        });
+    }
+    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);handleScreenRequest(intent);}
     static void stopSharing(Context c){
-        setSharing(c,false);c.getSharedPreferences("link",MODE_PRIVATE).edit().remove("scheduled_sms").commit();c.stopService(new Intent(c,ScreenService.class));c.stopService(new Intent(c,LinkService.class));
+        setSharing(c,false);clearScreenRequest(c);c.getSharedPreferences("link",MODE_PRIVATE).edit().remove("scheduled_sms").commit();c.stopService(new Intent(c,ScreenService.class));c.stopService(new Intent(c,LinkService.class));
         c.getSystemService(NotificationManager.class).cancel(18);
     }
     public static class BootReceiver extends BroadcastReceiver {
@@ -275,18 +324,19 @@ public class MainActivity extends Activity {
         button(root,"Enable interactive controls for this screen session",v->{if(!ScreenService.active()){text.setText("Start a screen viewing session first.");return;}new AlertDialog.Builder(this).setMessage("Allow the approved laptop to tap, swipe and navigate during this screen session? You can stop it at any time.").setNegativeButton("Cancel",null).setPositiveButton("Allow",(d,w)->{ScreenService.controls=true;startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));}).show();});
         button(root,"Stop sharing",v->{if(busy)return;pairingSetup=false;stopSharing(this);text.setText("Sharing and automatic resume disabled. Pending SMS schedules cancelled. Desktop will mark the phone offline.");});
         button(root,"Revoke pairing",v->{new AlertDialog.Builder(this).setMessage("Revoke access from the paired laptop?").setNegativeButton("Cancel",null).setPositiveButton("Revoke",(d,w)->{if(busy)return;pairingSetup=false;stopSharing(this);job(()->{String key=code(this);if(!key.isEmpty())db(this,key,"","DELETE",null);prefs(this).edit().remove("code").commit();pendingPeer="";return "Pairing revoked.";});}).show();});
-        if(sharingEnabled(this)&&!code(this).isEmpty()&&notificationsAllowed(this))startSharing();
+        if(SCREEN_REQUEST_ACTION.equals(getIntent().getAction()))handleScreenRequest(getIntent());
+        else if(sharingEnabled(this)&&!code(this).isEmpty()&&notificationsAllowed(this))startSharing();
     }
     public static class LinkService extends Service {
         ScheduledExecutorService timer;volatile boolean stopped=false;long lastHeartbeat=0;boolean lastScreen=false,lastControl=false;
         Notification notification(String message){PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,LinkService.class).setAction("STOP"),PendingIntent.FLAG_IMMUTABLE);return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("NOVA device sharing").setContentText(message).setContentIntent(open).addAction(android.R.drawable.ic_menu_close_clear_cancel,"Stop",stop).setOngoing(true).build();}
-        @Override public int onStartCommand(Intent i,int flags,int startId){if(i!=null&&"STOP".equals(i.getAction())){setSharing(this,false);prefs(this).edit().remove("scheduled_sms").commit();stopService(new Intent(this,ScreenService.class));getSystemService(NotificationManager.class).cancel(18);stopSelf();return START_NOT_STICKY;}if(timer!=null)return START_STICKY;
+        @Override public int onStartCommand(Intent i,int flags,int startId){if(i!=null&&"STOP".equals(i.getAction())){setSharing(this,false);clearScreenRequest(this);prefs(this).edit().remove("scheduled_sms").commit();stopService(new Intent(this,ScreenService.class));getSystemService(NotificationManager.class).cancel(18);stopSelf();return START_NOT_STICKY;}if(timer!=null)return START_STICKY;
             if(!sharingEnabled(this)||code(this).isEmpty()||!notificationsAllowed(this)){stopSelf();return START_NOT_STICKY;}
             NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"NOVA connection",NotificationManager.IMPORTANCE_LOW));startForeground(17,notification("Connecting to approved laptop"));
             timer=Executors.newSingleThreadScheduledExecutor();timer.scheduleWithFixedDelay(()->{try{if(stopped||!sharingEnabled(this)||!notificationsAllowed(this)){stopSelf();return;}JSONObject s=session(this);if(!s.optBoolean("approved")){setSharing(this,false);stopSelf();return;}if(stopped||!sharingEnabled(this))return;RemoteCommands.poll(this,s);boolean activeScreen=ScreenService.active(),activeControl=activeScreen&&ScreenService.controls&&RemoteInput.current!=null;if(System.currentTimeMillis()-lastHeartbeat<30000&&activeScreen==lastScreen&&activeControl==lastControl)return;BatteryManager bm=getSystemService(BatteryManager.class);int battery=bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);if(battery<0||battery>100)battery=-1;JSONObject d=new JSONObject().put("model",Build.MODEL.substring(0,Math.min(Build.MODEL.length(),120))).put("battery",battery).put("screen",activeScreen).put("controls",activeControl).put("seen",new JSONObject().put(".sv","timestamp"));db(this,code(this),"/status","PUT",d.toString());lastHeartbeat=System.currentTimeMillis();lastScreen=activeScreen;lastControl=activeControl;if(!stopped)nm.notify(17,notification("Sharing battery and model with paired laptop"));}catch(Exception e){if(!stopped)nm.notify(17,notification("Offline / retrying — open app to check pairing"));}},0,2,TimeUnit.SECONDS);
             return START_STICKY;}
         @Override public void onTimeout(int startId,int fgsType){stopSelf();resumeNotice(this);}
-        @Override public void onDestroy(){stopped=true;stopService(new Intent(this,ScreenService.class));if(timer!=null)timer.shutdownNow();stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}
+        @Override public void onDestroy(){stopped=true;clearScreenRequest(this);stopService(new Intent(this,ScreenService.class));if(timer!=null)timer.shutdownNow();stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}
         @Override public IBinder onBind(Intent i){return null;}
     }
 }

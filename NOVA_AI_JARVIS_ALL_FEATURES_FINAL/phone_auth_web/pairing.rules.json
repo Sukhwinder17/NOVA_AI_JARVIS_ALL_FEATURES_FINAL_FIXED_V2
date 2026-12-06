@@ -53,7 +53,7 @@
             ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)"
           },
           "action": {
-            ".validate": "newData.isString() && newData.val().matches(/^(ring|info|network|contacts|notifications|sms|schedule|schedules|cancel|frame|tap|swipe|back|home|recents|type)$/)"
+            ".validate": "newData.isString() && newData.val().matches(/^(ring|info|network|contacts|notifications|sms|schedule|schedules|cancel|request_screen|frame|tap|swipe|back|home|recents|type)$/)"
           },
           "args": {
             ".validate": "newData.isString() && newData.val().length <= 4000"

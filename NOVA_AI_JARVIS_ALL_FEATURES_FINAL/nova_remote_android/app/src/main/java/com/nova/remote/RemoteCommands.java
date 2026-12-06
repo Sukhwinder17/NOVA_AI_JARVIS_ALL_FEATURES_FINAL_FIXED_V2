@@ -102,6 +102,7 @@ final class RemoteCommands {
             }
             case "schedules":return jobs(c).toString(2);
             case "cancel":{JSONObject jobs=jobs(c);String id=a.optString("id");if(!jobs.has(id))throw new Exception("Schedule not found.");jobs.remove(id);save(c,jobs);return "Schedule cancelled.";}
+            case "request_screen":return MainActivity.requestScreen(c);
             case "frame":return ScreenService.frame();
             case "tap":case "swipe":case "back":case "home":case "recents":case "type":return RemoteInput.perform(action,a);
             default:throw new Exception("Unsupported action.");
