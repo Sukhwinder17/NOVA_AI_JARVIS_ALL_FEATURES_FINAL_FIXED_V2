@@ -14,7 +14,7 @@ import org.json.JSONObject;
 /** Local-only TLS transport, owned by an explicitly approved MediaProjection session. */
 final class LocalMirror implements AutoCloseable {
     static final int PORT=18765;
-    static final String ALIAS="nova_local_tls_v1";
+    static final String ALIAS="nova_local_tls_v2";
     static final String SECRET="local_mirror_secret";
     static final String ADDRESS="local_mirror_address";
     static final java.nio.charset.Charset UTF8=java.nio.charset.StandardCharsets.UTF_8;
@@ -41,9 +41,10 @@ final class LocalMirror implements AutoCloseable {
     static synchronized KeyStore keys()throws Exception{
         KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
         if(!ks.containsAlias(ALIAS)){
-            KeyPairGenerator gen=KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC,"AndroidKeyStore");
+            KeyPairGenerator gen=KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA,"AndroidKeyStore");
             gen.initialize(new KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_SIGN|KeyProperties.PURPOSE_VERIFY)
-                .setAlgorithmParameterSpec(new java.security.spec.ECGenParameterSpec("secp256r1"))
+                .setKeySize(2048)
+                .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1,KeyProperties.SIGNATURE_PADDING_RSA_PSS)
                 .setDigests(KeyProperties.DIGEST_SHA256,KeyProperties.DIGEST_SHA384,KeyProperties.DIGEST_SHA512)
                 .setCertificateSubject(new javax.security.auth.x500.X500Principal("CN=NOVA Local Mirror")).build());
             gen.generateKeyPair();ks.load(null);
@@ -57,27 +58,40 @@ final class LocalMirror implements AutoCloseable {
     static String ticket(Context c,String address)throws Exception{
         if(!Arrays.asList(addresses()).contains(address))throw new IOException("Selected local address is no longer available.");
         String pin=fingerprint();String secret=MainActivity.prefs(c).getString(SECRET,"");
-        if(!secret.matches("[a-f0-9]{32}"))secret=MainActivity.token();
-        if(!MainActivity.prefs(c).edit().putString(SECRET,secret).putString(ADDRESS,address).commit())throw new IOException("Cannot save local pairing");
+        if(!secret.matches("[a-f0-9]{32}")||!pin.equals(MainActivity.prefs(c).getString("local_tls_pin","")))secret=MainActivity.token();
+        if(!MainActivity.prefs(c).edit().putString(SECRET,secret).putString(ADDRESS,address).putString("local_tls_pin",pin).commit())throw new IOException("Cannot save local pairing");
         return "NOVA1|"+address+":"+PORT+"|"+pin+"|"+secret;
     }
     void start(){new Thread(this::serve,"nova-local-tls").start();}
     boolean allowed(){return !closed&&owner.localMode&&ScreenService.current==owner&&ScreenService.active()&&MainActivity.notificationsAllowed(owner)&&secret.equals(MainActivity.prefs(owner).getString(SECRET,""));}
     void serve(){
         try{
-            KeyManagerFactory km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());km.init(keys(),null);
-            SSLContext tls=SSLContext.getInstance("TLS");tls.init(km.getKeyManagers(),null,new SecureRandom());
+            KeyStore ks=keys();
+            final PrivateKey key=(PrivateKey)ks.getKey(ALIAS,null);
+            final java.security.cert.X509Certificate cert=(java.security.cert.X509Certificate)ks.getCertificate(ALIAS);
+            // Explicit alias selection avoids provider-specific AndroidKeyStore enumeration.
+            X509KeyManager km=new X509ExtendedKeyManager(){
+                public String[] getClientAliases(String t,Principal[] i){return null;}
+                public String chooseClientAlias(String[] t,Principal[] i,Socket socket){return null;}
+                public String[] getServerAliases(String t,Principal[] i){return t!=null&&t.startsWith("RSA")?new String[]{ALIAS}:null;}
+                public String chooseServerAlias(String t,Principal[] i,Socket socket){return getServerAliases(t,i)==null?null:ALIAS;}
+                public String chooseEngineServerAlias(String t,Principal[] i,SSLEngine engine){return getServerAliases(t,i)==null?null:ALIAS;}
+                public java.security.cert.X509Certificate[] getCertificateChain(String alias){return ALIAS.equals(alias)?new java.security.cert.X509Certificate[]{cert}:null;}
+                public PrivateKey getPrivateKey(String alias){return ALIAS.equals(alias)?key:null;}
+            };
+            SSLContext tls=SSLContext.getInstance("TLS");tls.init(new KeyManager[]{km},null,new SecureRandom());
             SSLServerSocket ss=(SSLServerSocket)tls.getServerSocketFactory().createServerSocket();listener=ss;
-            ss.setEnabledProtocols(new String[]{"TLSv1.2"});ss.setReuseAddress(true);
+            ss.setUseClientMode(false);ss.setNeedClientAuth(false);ss.setEnabledProtocols(new String[]{"TLSv1.2"});ss.setReuseAddress(true);
             ss.bind(new InetSocketAddress(InetAddress.getByName(address),PORT),1);ss.setSoTimeout(1000);
             owner.localStatus="Local server ready";
             while(allowed()){
                 try(SSLSocket socket=(SSLSocket)ss.accept()){
                     client=socket;
                     if(!privateAddress(socket.getInetAddress()))continue;
-                    socket.setSoTimeout(3500);socket.setTcpNoDelay(true);socket.startHandshake();
+                    socket.setSoTimeout(8000);socket.setTcpNoDelay(true);socket.setUseClientMode(false);
+                    owner.localStatus="Negotiating TLS with local laptop";socket.startHandshake();
                     handle(socket);
-                }catch(SocketTimeoutException ignored){}catch(Exception e){if(allowed())owner.localStatus="Local client disconnected";}
+                }catch(SocketTimeoutException ignored){}catch(Exception e){if(allowed()){owner.localStatus="Local connection: "+e.getClass().getSimpleName();android.util.Log.w("NOVA_LOCAL",owner.localStatus,e);}}
                 finally{client=null;}
             }
         }catch(Exception e){if(!closed){owner.localStatus="Local server error: "+e.getClass().getSimpleName();android.util.Log.w("NOVA_LOCAL",owner.localStatus,e);}}
@@ -93,7 +107,8 @@ final class LocalMirror implements AutoCloseable {
         DataInputStream in=new DataInputStream(new BufferedInputStream(socket.getInputStream()));
         DataOutputStream out=new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
         JSONObject hello=read(in);
-        if(!allowed()||!MessageDigest.isEqual(secret.getBytes(UTF8),hello.optString("token").getBytes(UTF8)))return;
+        if(!allowed())return;
+        if(!MessageDigest.isEqual(secret.getBytes(UTF8),hello.optString("token").getBytes(UTF8))){json(out,new JSONObject().put("ok",false).put("error","Pairing ticket rejected"));return;}
         json(out,new JSONObject().put("ok",true));
         owner.localStatus="Authenticated laptop connected";
         while(allowed()){

@@ -2,12 +2,13 @@
 import hashlib, hmac, ipaddress, json, os, queue, re, socket, ssl, struct, threading, time
 from pathlib import Path
 import win32crypt
-from PyQt6.QtCore import QObject, pyqtSignal, Qt
+from PyQt6.QtCore import QObject, pyqtSignal, Qt, QTimer
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                              QPushButton, QInputDialog, QSizePolicy)
 
 PROFILE=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"NOVA"/"local_mirror.dpapi"
+DEFAULT_HOST="192.168.223.252"
 
 def parse(ticket):
     prefix,address,pin,secret=ticket.strip().split("|")
@@ -63,10 +64,11 @@ class Viewer(QLabel):
 class LocalDialog(QDialog):
     def __init__(self,parent):
         super().__init__(parent)
-        self.setWindowTitle("NOVA | Local Hotspot Mirror");self.resize(620,800)
+        self.setWindowTitle("NOVA | Local Hotspot Mirror");self.resize(620,650)
         layout=QVBoxLayout(self)
         label=QLabel("Phone hotspot ON • Laptop connected • No internet or ADB needed");label.setWordWrap(True);layout.addWidget(label)
-        self.ticket=QLineEdit();self.ticket.setPlaceholderText("Paste NOVA local pairing ticket from phone");self.ticket.setEchoMode(QLineEdit.EchoMode.Password);layout.addWidget(self.ticket)
+        self.ticket=QLineEdit();self.ticket.setPlaceholderText("Paste new pairing ticket once (stored encrypted)");self.ticket.setEchoMode(QLineEdit.EchoMode.Password);layout.addWidget(self.ticket)
+        self.address=QLabel("Preferred hotspot: "+DEFAULT_HOST+":18765");layout.addWidget(self.address)
         self.state=QLabel("Start LOCAL hotspot mirroring in the phone app first.");self.state.setWordWrap(True);layout.addWidget(self.state)
         row=QHBoxLayout();layout.addLayout(row)
         for name,fn in [("Connect",self.connect_saved),("Disconnect",self.disconnect),("Forget ticket",self.forget)]:
@@ -79,33 +81,38 @@ class LocalDialog(QDialog):
         self.screen.gesture.connect(self.enqueue)
         self.bus=Signals(self);self.bus.frame.connect(self.draw);self.bus.state.connect(self.show_state);self.bus.ended.connect(self.ended)
         self.stop=threading.Event();self.thread=None;self.commands=queue.Queue(maxsize=1);self.can_control=False;self.last_frame=0
+        self.watch=QTimer(self);self.watch.timeout.connect(self.check_frame);self.watch.start(500)
+        if PROFILE.exists():self.state.setText("Saved local pairing available. Connect when phone sharing is active.")
 
     def connect_saved(self):
         if self.thread is not None:return
         try:
             ticket=self.ticket.text().strip()
             if not ticket:
-                if not PROFILE.exists():return
+                if not PROFILE.exists():self.state.setText("Paste the new local pairing ticket once.");return
                 ticket=win32crypt.CryptUnprotectData(PROFILE.read_bytes(),None,None,None,0)[1].decode()
             config=parse(ticket)
+            self.address.setText("Saved hotspot: "+config[0]+":"+str(config[1]))
         except Exception as e:self.state.setText("Invalid or unavailable local ticket. Copy a new one from the phone.");return
         self.stop.clear();self.commands=queue.Queue(maxsize=1);self.state.setText("Connecting to phone hotspot...")
         self.thread=threading.Thread(target=self.run,args=(config,ticket),daemon=True);self.thread.start()
 
     def run(self,config,ticket):
         host,port,pin,secret=config
+        stage="TCP connection"
         try:
-            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT);ctx.check_hostname=False;ctx.verify_mode=ssl.CERT_NONE;ctx.minimum_version=ssl.TLSVersion.TLSv1_2
-            with socket.create_connection((host,port),timeout=4) as raw:
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT);ctx.check_hostname=False;ctx.verify_mode=ssl.CERT_NONE;ctx.minimum_version=ssl.TLSVersion.TLSv1_2;ctx.maximum_version=ssl.TLSVersion.TLSv1_2
+            with socket.create_connection((host,port),timeout=6) as raw:
+                stage="TLS handshake";raw.settimeout(8)
                 with ctx.wrap_socket(raw,server_hostname=host) as s:
-                    s.settimeout(4);s.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
+                    stage="Certificate verification";s.settimeout(8);s.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
                     actual=hashlib.sha256(s.getpeercert(binary_form=True)).hexdigest()
                     if not hmac.compare_digest(actual,pin):raise ValueError("Phone certificate changed. Pair again on the phone.")
-                    send(s,{"token":secret})
-                    if not json.loads(receive(s,8192)).get("ok"):raise ValueError("Pairing rejected")
+                    stage="Pairing authentication";send(s,{"token":secret})
+                    if not json.loads(receive(s,8192)).get("ok"):raise ValueError("Pairing rejected; use the new phone ticket")
                     PROFILE.parent.mkdir(parents=True,exist_ok=True)
                     tmp=PROFILE.with_suffix(".tmp");tmp.write_bytes(win32crypt.CryptProtectData(ticket.encode(),"NOVA local",None,None,None,0));tmp.replace(PROFILE)
-                    self.bus.state.emit("Local TLS connection established.")
+                    stage="Screen stream";self.bus.state.emit("Local TLS connection established.")
                     while not self.stop.is_set():
                         try:action,args=self.commands.get_nowait()
                         except queue.Empty:action,args="frame",{}
@@ -118,9 +125,12 @@ class LocalDialog(QDialog):
                             self.bus.state.emit(str(reply.get("error","Phone rejected request")))
                         self.stop.wait(0.12 if action=="frame" else 0.01)
         except Exception as e:
-            if not self.stop.is_set():self.bus.state.emit("Local connection ended: "+str(e))
+            if not self.stop.is_set():self.bus.state.emit(stage+" failed: "+str(e))
         finally:self.bus.ended.emit()
 
+    def check_frame(self):
+        if self.last_frame and time.monotonic()-self.last_frame>2:
+            self.clear_frame();self.last_frame=0
     def show_state(self,s):
         self.state.setText(s)
         if "Unlock" in s or "rotated" in s or "Capture" in s or "screen is off" in s:

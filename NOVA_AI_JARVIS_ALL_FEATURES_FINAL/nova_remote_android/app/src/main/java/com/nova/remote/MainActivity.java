@@ -312,6 +312,7 @@ public class MainActivity extends Activity {
     }
     void localSetup(){
         if(capturePending||busy)return;
+        if(ScreenService.localActive()){text.setText("Local sharing already running. "+ScreenService.current.localStatus);return;}
         if(!notificationsAllowed(this)){
             if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
                 requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},55);
@@ -338,8 +339,27 @@ public class MainActivity extends Activity {
                     })).show()).show();
         }catch(Exception e){text.setText("Local setup failed: "+e.getClass().getSimpleName());}
     }
+    void resumeLocal(){
+        if(capturePending||busy)return;
+        if(ScreenService.localActive()){text.setText(ScreenService.current.localStatus);return;}
+        String address=prefs(this).getString(LocalMirror.ADDRESS,"");
+        if(address.isEmpty()||!prefs(this).getString(LocalMirror.SECRET,"").matches("[a-f0-9]{32}")){localSetup();return;}
+        if(!notificationsAllowed(this)){text.setText("Enable NOVA notifications before resuming.");return;}
+        job(()->{
+            localTicket=LocalMirror.ticket(this,address);
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed())return;
+                new AlertDialog.Builder(this).setTitle("Resume saved local session?")
+                    .setMessage("Reuse your saved private pairing. Android will ask for screen capture approval. Internet sharing will stop.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Resume",(d,w)->{
+                        pairingSetup=false;stopSharing(this);localCapturePending=true;launchCapture(accessibilityEnabled());
+                    }).show();
+            });
+            return "Saved local pairing ready.";
+        });
+    }
     void copyLocalTicket(){
-        if(localTicket.isEmpty()){text.setText("Create a local pairing ticket first.");return;}
+        if(localTicket.isEmpty()){text.setText("Use Start LOCAL hotspot mirroring or Resume saved local session first.");return;}
         ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("NOVA local ticket",localTicket));
         Toast.makeText(this,"Copied privately",Toast.LENGTH_SHORT).show();
     }
@@ -358,6 +378,8 @@ public class MainActivity extends Activity {
         button(root,"Enable notification access (app names only)",v->startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
         button(root,"Enable accessibility for screen controls",v->startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         button(root,"Start LOCAL hotspot mirroring",v->localSetup());
+        button(root,"Resume saved local session",v->resumeLocal());
+        button(root,"Check local connection status",v->{ScreenService screen=ScreenService.current;text.setText(screen!=null&&screen.localMode?screen.localStatus+"\n"+ScreenService.diagnostic():"Local capture is not active. Resume saved local session.");});
         button(root,"Copy local pairing ticket",v->copyLocalTicket());
         button(root,"Revoke local pairing",v->{stopService(new Intent(this,ScreenService.class));prefs(this).edit().remove(LocalMirror.SECRET).remove(LocalMirror.ADDRESS).commit();localTicket="";text.setText("Local pairing revoked.");});
         button(root,"Start screen mirroring",v->startCapture());
