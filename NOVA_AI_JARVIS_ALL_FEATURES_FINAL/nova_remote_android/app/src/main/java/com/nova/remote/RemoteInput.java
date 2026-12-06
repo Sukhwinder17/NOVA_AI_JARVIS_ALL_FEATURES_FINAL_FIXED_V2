@@ -13,11 +13,11 @@ public class RemoteInput extends AccessibilityService {
     @Override public void onDestroy(){current=null;super.onDestroy();}
     static String perform(String action,JSONObject a)throws Exception{
         RemoteInput r=current;
-        if(r==null||!ScreenService.active()||!ScreenService.controls)throw new Exception("Enable interactive controls on the phone during screen sharing.");
+        if(r==null||!ScreenService.active()||!ScreenService.matchingDisplay()||!ScreenService.controls)throw new Exception("Enable interactive controls on the phone during screen sharing.");
         CountDownLatch done=new CountDownLatch(1);boolean[] ok={false};
         new Handler(Looper.getMainLooper()).post(()->{
             try{
-                if(!ScreenService.active()||!ScreenService.controls)return;
+                if(!ScreenService.active()||!ScreenService.matchingDisplay()||!ScreenService.controls)return;
                 if("back".equals(action))ok[0]=r.performGlobalAction(GLOBAL_ACTION_BACK);
                 else if("home".equals(action))ok[0]=r.performGlobalAction(GLOBAL_ACTION_HOME);
                 else if("recents".equals(action))ok[0]=r.performGlobalAction(GLOBAL_ACTION_RECENTS);
@@ -27,7 +27,7 @@ public class RemoteInput extends AccessibilityService {
                         Bundle b=new Bundle();b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,a.optString("text"));ok[0]=focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b);
                     }
                 }else{
-                    android.util.DisplayMetrics dm=r.getResources().getDisplayMetrics();
+                    android.util.DisplayMetrics dm=ScreenService.metrics(r);
                     double x=a.optDouble("x",-1),y=a.optDouble("y",-1),x2=a.optDouble("x2",x),y2=a.optDouble("y2",y);
                     if(x<0||x>1||y<0||y>1||x2<0||x2>1||y2<0||y2>1)return;
                     Path p=new Path();p.moveTo((float)(x*dm.widthPixels),(float)(y*dm.heightPixels));if("swipe".equals(action))p.lineTo((float)(x2*dm.widthPixels),(float)(y2*dm.heightPixels));

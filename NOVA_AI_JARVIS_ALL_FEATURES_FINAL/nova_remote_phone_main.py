@@ -118,6 +118,25 @@ class Bridge:
         self.profile.pop("code",None);self.save()
         return "Local pairing forgotten. Revoke it on the phone to remove remote access."
 
+class PhoneScreen(QLabel):
+    gesture=pyqtSignal(dict)
+    def point(self,event):
+        p=self.pixmap()
+        if p is None or p.isNull():return None
+        x=(event.position().x()-(self.width()-p.width())/2)/p.width()
+        y=(event.position().y()-(self.height()-p.height())/2)/p.height()
+        return (x,y) if 0<=x<=1 and 0<=y<=1 else None
+    def mousePressEvent(self,event):
+        self.origin=self.point(event) if event.button()==Qt.MouseButton.LeftButton else None
+    def mouseReleaseEvent(self,event):
+        start=getattr(self,"origin",None);end=self.point(event)
+        self.origin=None
+        if start is None or end is None:return
+        args={"x":start[0],"y":start[1]}
+        if abs(end[0]-start[0])+abs(end[1]-start[1])>0.035:
+            args.update(x2=end[0],y2=end[1])
+        self.gesture.emit(args)
+
 class Bus(QObject):
     result=pyqtSignal(str)
 class RemoteDialog(QDialog):
@@ -138,11 +157,11 @@ class RemoteDialog(QDialog):
         self.actions.addItems(["ring","info","network","contacts","notifications","sms","schedule","schedules","cancel","frame","tap","swipe","back","home","recents","type"])
         layout.addWidget(self.actions)
         cmd=QPushButton("Run remote feature");cmd.clicked.connect(self.remote_command);layout.addWidget(cmd);self.buttons.append(cmd)
-        self.screen=QLabel("Phone screen — approve capture on Android first");self.screen.setAlignment(Qt.AlignmentFlag.AlignCenter);layout.addWidget(self.screen)
+        self.screen=PhoneScreen("Phone screen — approve capture on Android first");self.screen.gesture.connect(lambda a:self.send_command("swipe" if "x2" in a else "tap",a));self.screen.setAlignment(Qt.AlignmentFlag.AlignCenter);layout.addWidget(self.screen)
         self.screen.setMinimumHeight(100)
         self.frame_image=None
         row=QHBoxLayout()
-        for name,fn in [("Refresh screen",lambda:self.send_command("frame",{})),("Save screenshot",self.save_screen),("Live preview",self.toggle_preview)]:
+        for name,fn in [("Refresh screen",lambda:self.send_command("frame",{})),("Save screenshot",self.save_screen),("Live preview",self.toggle_preview),("Full screen",self.toggle_fullscreen)]:
             b=QPushButton(name);b.clicked.connect(fn);row.addWidget(b);self.buttons.append(b)
         layout.addLayout(row)
         self.preview=False
@@ -150,6 +169,12 @@ class RemoteDialog(QDialog):
         self.code.returnPressed.connect(self.pair)
         self.timer=QTimer(self);self.timer.setTimerType(Qt.TimerType.CoarseTimer);self.timer.timeout.connect(self.auto_refresh);self.timer.start(15000)
         QTimer.singleShot(0,self.auto_refresh)
+    def toggle_fullscreen(self):
+        if self.isFullScreen():self.showNormal()
+        else:self.showFullScreen()
+    def hideEvent(self,event):
+        self.preview=False;self.frame_image=None;self.screen.clear();self.screen.setText("Phone screen — approve capture on Android first")
+        super().hideEvent(event)
     def toggle_preview(self):
         self.preview=not self.preview
         self.state_label.setText("Live preview enabled (slow frames)" if self.preview else "Live preview stopped")
@@ -205,6 +230,7 @@ class RemoteDialog(QDialog):
     @pyqtSlot(str)
     def on_worker_result(self,s):
         self.busy=False
+        if self.operation=="frame" and not s.startswith("Error:") and not self.isVisible():s="Error: viewer closed"
         if self.operation=="frame" and not s.startswith("Error:"):
             pix=QPixmap()
             try:

@@ -108,7 +108,7 @@ final class RemoteCommands {
         }
     }
     static JSONObject jobs(Context c)throws Exception{return new JSONObject(MainActivity.prefs(c).getString("scheduled_sms","{}"));}
-    static void save(Context c,JSONObject j)throws Exception{if(!MainActivity.prefs(c).edit().putString("scheduled_sms",j.toString()).commit())throw new Exception("Unable to save schedule.");}
+    static void save(Context c,JSONObject j)throws Exception{if(!MainActivity.sharingEnabled(c))throw new Exception("Sharing stopped; schedules cancelled.");if(!MainActivity.prefs(c).edit().putString("scheduled_sms",j.toString()).commit())throw new Exception("Unable to save schedule.");}
     static void runDue(Context c)throws Exception{
         JSONObject j=jobs(c);java.util.ArrayList<String> ids=new java.util.ArrayList<>();j.keys().forEachRemaining(ids::add);
         for(String id:ids){
