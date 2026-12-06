@@ -165,10 +165,10 @@ class RemoteDialog(QDialog):
         for name,fn in [("Refresh screen",lambda:self.send_command("frame",{})),("Save screenshot",self.save_screen),("Live preview",self.toggle_preview),("Full screen",self.toggle_fullscreen)]:
             b=QPushButton(name);b.clicked.connect(fn);row.addWidget(b);self.buttons.append(b)
         layout.addLayout(row)
-        self.preview=False;self.auto_screen=True;self.next_preview=0;self.approval_until=0
-        self.preview_timer=QTimer(self);self.preview_timer.timeout.connect(self.preview_tick);self.preview_timer.start(2500)
+        self.preview=False;self.auto_screen=True;self.next_preview=0;self.approval_until=0;self.next_status=0;self.frame_received_at=0
+        self.preview_timer=QTimer(self);self.preview_timer.timeout.connect(self.preview_tick);self.preview_timer.start(1000)
         self.code.returnPressed.connect(self.pair)
-        self.timer=QTimer(self);self.timer.setTimerType(Qt.TimerType.CoarseTimer);self.timer.timeout.connect(self.auto_refresh);self.timer.start(15000)
+        self.timer=QTimer(self);self.timer.setTimerType(Qt.TimerType.CoarseTimer);self.timer.timeout.connect(self.auto_refresh);self.timer.start(3000)
         QTimer.singleShot(0,self.auto_refresh)
     def request_screen(self):
         if self.busy:return
@@ -179,7 +179,9 @@ class RemoteDialog(QDialog):
         else:self.showFullScreen()
     def showEvent(self,event):
         super().showEvent(event)
-        if self.auto_screen:QTimer.singleShot(0,self.refresh)
+        if self.auto_screen:
+            self.next_status=0
+            QTimer.singleShot(0,self.auto_refresh)
     def hideEvent(self,event):
         self.approval_until=0;self.preview=False;self.frame_image=None;self.screen.clear();self.screen.setText("Phone screen — approve capture on Android first")
         super().hideEvent(event)
@@ -188,13 +190,23 @@ class RemoteDialog(QDialog):
         self.state_label.setText("Live preview enabled (slow frames)" if self.preview else "Live preview stopped")
         if self.preview:self.preview_tick()
     def preview_tick(self):
-        if self.preview and self.isVisible() and not self.busy and time.monotonic()>=self.next_preview:self.send_command("frame",{})
+        if not self.isVisible():return
+        now=time.monotonic()
+        if self.frame_image is not None and now-self.frame_received_at>12:
+            self.frame_image=None;self.screen.clear();self.screen.setText("Waiting for a fresh phone screen...")
+        if self.busy:return
+        if self.auto_screen and now>=self.next_status:
+            self.auto_refresh()
+            if self.busy:return
+        if self.preview and now>=self.next_preview:self.send_command("frame",{})
     def save_screen(self):
         if self.frame_image is None:return
         path,_=QFileDialog.getSaveFileName(self,"Save phone screenshot","","PNG image (*.png)")
         if path:self.frame_image.save(path,"PNG")
     def send_command(self,action,args):
         if self.busy:return
+        if action in ("tap","swipe") and (self.frame_image is None or time.monotonic()-self.frame_received_at>12):
+            self.state_label.setText("Wait for a fresh screen frame before controlling.");return
         self.run(lambda b:b.command(action,args),"frame" if action=="frame" else "command")
     def remote_command(self):
         action=self.actions.currentText();args={}
@@ -243,11 +255,12 @@ class RemoteDialog(QDialog):
             pix=QPixmap()
             try:
                 if pix.loadFromData(base64.b64decode(s,validate=True)):
-                    self.frame_image=pix;self.screen.setPixmap(pix.scaled(320,560,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));s="Screen frame received"
+                    self.frame_image=pix;self.frame_received_at=time.monotonic();self.screen.setPixmap(pix.scaled(320,560,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));s="Screen frame received"
                 else:s="Error: invalid screen image"
             except Exception:s="Error: invalid screen image"
+        if self.operation=="frame":self.next_preview=time.monotonic()+1.5
         if self.operation=="frame" and s.startswith("Error:"):
-            self.next_preview=time.monotonic()+8;self.screen.clear();self.screen.setText("Screen unavailable — waiting for active approved session");self.frame_image=None
+            self.next_preview=time.monotonic()+3;self.next_status=0;self.screen.clear();self.screen.setText("Screen unavailable — waiting for active approved session");self.frame_image=None
         if self.operation=="screen_request":
             if s=="SCREEN_ACTIVE":
                 self.preview=self.isVisible();s="Screen session already active. Connecting viewer."
@@ -255,8 +268,16 @@ class RemoteDialog(QDialog):
                 self.approval_until=time.monotonic()+120
                 self.screen.setText("Tap the NOVA screen approval notification on your phone.")
                 s="Approval request sent to your phone. Viewer will connect once approved."
-        if self.operation=="refresh" and self.isVisible() and self.auto_screen and "Screen: ACTIVE" in s:
-            self.preview=True;self.approval_until=0
+        if self.operation=="refresh":
+            online=s.startswith("PAIRED / ONLINE")
+            active=online and "Screen: ACTIVE" in s
+            self.next_status=time.monotonic()+(15 if active or not self.isVisible() else 2)
+            if self.isVisible() and self.auto_screen and active:
+                if not self.preview:self.next_preview=0
+                self.preview=True;self.approval_until=0
+            if not online:
+                self.preview=False;self.frame_image=None;self.screen.clear()
+                self.screen.setText("Waiting for phone connection and approval...")
         if self.operation=="refresh" and "Screen: Not active" in s:
             self.preview=False;self.frame_image=None;self.screen.clear()
             self.screen.setText("Waiting for phone approval..." if time.monotonic()<self.approval_until else "Click Start Screen Mirroring to request approval.")
@@ -267,10 +288,19 @@ class RemoteDialog(QDialog):
             label="REMOTE PHONE · ONLINE" if s.startswith("PAIRED / ONLINE") else "REMOTE PHONE · OFFLINE" if s.startswith("PAIRED / OFFLINE") else "REMOTE PHONE · CHECK" if s.startswith("Error:") else "REMOTE PHONE"
             self.parent().remote_button.setText(label)
         for b in self.buttons:b.setEnabled(True)
-        if self.operation=="pair":
+        was_pair=self.operation=="pair"
+        was_refresh=self.operation=="refresh"
+        was_screen_request=self.operation=="screen_request"
+        if was_pair:
             self.auto_enabled=not s.startswith("Error:")
-            if self.auto_enabled:self.code.clear()
+            if self.auto_enabled:
+                self.code.clear();self.auto_screen=True;self.next_status=0
+                self.screen.setText("Waiting for pairing and screen approval on phone...")
+        if self.operation=="forget" and not s.startswith("Error:"):
+            self.preview=False;self.frame_image=None;self.screen.clear();self.screen.setText("Pair your phone to view its screen.")
         self.operation=""
+        if was_pair and self.auto_enabled:QTimer.singleShot(0,self.auto_refresh)
+        elif (was_refresh or was_screen_request) and self.preview and self.isVisible():QTimer.singleShot(0,self.preview_tick)
     def pair(self):
         code=self.code.text().strip().lower()
         if not re.fullmatch(r"[a-f0-9]{32}",code):
@@ -281,13 +311,13 @@ class RemoteDialog(QDialog):
         self.auto_enabled=False
         self.run(lambda b:b.pair(code),"pair")
     def auto_refresh(self):
-        if self.busy or not self.auto_enabled or self.code.text().strip():return
+        if self.busy or not self.auto_enabled or self.code.text().strip() or time.monotonic()<self.next_status:return
         if self.bridge is None:
             if PROFILE.exists():self.refresh()
         elif self.bridge.profile.get("code"):
             self.refresh()
     def refresh(self):
-        self.auto_enabled=True
+        self.auto_enabled=True;self.next_status=time.monotonic()+3
         self.run(lambda b:b.status())
     def forget(self):
         if QMessageBox.question(self,"Forget","Forget saved pairing on this laptop? Also revoke it on the phone.")==QMessageBox.StandardButton.Yes:
