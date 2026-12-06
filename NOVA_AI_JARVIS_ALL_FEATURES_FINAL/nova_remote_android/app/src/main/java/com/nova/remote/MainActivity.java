@@ -87,8 +87,70 @@ public class MainActivity extends Activity {
     static String token(){byte[] b=new byte[16];new SecureRandom().nextBytes(b);StringBuilder s=new StringBuilder();for(byte x:b)s.append(String.format("%02x",x&255));return s.toString();}
     TextView text; Button approve; String pendingPeer=""; boolean busy=false; Handler ui=new Handler(Looper.getMainLooper());
     interface Job{String run()throws Exception;}
-    void job(Job j){if(busy)return;busy=true;text.setText("Working...");WORK.execute(()->{String out;try{out=j.run();}catch(Exception e){out=e.getMessage();}final String result=out;runOnUiThread(()->{busy=false;text.setText(result);approve.setEnabled(!pendingPeer.isEmpty());});});}
+    void job(Job j){if(busy)return;busy=true;text.setText("Working...");WORK.execute(()->{String out;try{out=j.run();}catch(Exception e){out=e.getMessage();}final String result=out;runOnUiThread(()->{busy=false;text.setText(result);approve.setEnabled(!pendingPeer.isEmpty());updatePermissions();});});}
     Button button(LinearLayout root,String label,View.OnClickListener fn){Button b=new Button(this);b.setText(label);b.setOnClickListener(fn);root.addView(b);return b;}
+    TextView permissionsView;
+    boolean setupCaptureControls=false;
+    boolean capturePending=false;
+    String permissionSummary(){
+        boolean contacts=checkSelfPermission(Manifest.permission.READ_CONTACTS)==PackageManager.PERMISSION_GRANTED;
+        boolean sms=checkSelfPermission(Manifest.permission.SEND_SMS)==PackageManager.PERMISSION_GRANTED;
+        boolean listener=((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).isNotificationListenerAccessGranted(new ComponentName(this,RemoteNotifications.class));
+        boolean input=RemoteInput.current!=null;
+        return "Connection: "+(sharingEnabled(this)?"Enabled":"Not started")
+            +"\nSharing notifications: "+(notificationsAllowed(this)?"Allowed":"Required")
+            +"\nContacts: "+(contacts?"Allowed":"Not granted")
+            +"\nSMS: "+(sms?"Allowed":"Not granted")
+            +"\nNotification summaries: "+(listener?"Allowed":"Not granted")
+            +"\nAccessibility: "+(input?"Enabled":"Not enabled")
+            +"\nScreen session: "+(ScreenService.active()?"Active":"Not active")
+            +"\nInteractive screen session: "+(ScreenService.active()&&ScreenService.controls?"Enabled":"Off");
+    }
+    void updatePermissions(){if(permissionsView!=null)permissionsView.setText(permissionSummary());}
+    @Override protected void onResume(){super.onResume();updatePermissions();}
+    void requestMissingPermissions(){
+        java.util.ArrayList<String> missing=new java.util.ArrayList<>();
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)missing.add(Manifest.permission.POST_NOTIFICATIONS);
+        if(checkSelfPermission(Manifest.permission.READ_CONTACTS)!=PackageManager.PERMISSION_GRANTED)missing.add(Manifest.permission.READ_CONTACTS);
+        if(checkSelfPermission(Manifest.permission.SEND_SMS)!=PackageManager.PERMISSION_GRANTED)missing.add(Manifest.permission.SEND_SMS);
+        if(missing.isEmpty()){text.setText("All requested runtime permissions are already granted.");updatePermissions();return;}
+        requestPermissions(missing.toArray(new String[0]),3);
+    }
+    void setupPermissions(){
+        if(code(this).isEmpty()){text.setText("Pair your laptop first.");return;}
+        job(()->{
+            if(!session(this).optBoolean("approved"))return "Approve the matching laptop before setup.";
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed())return;
+                new AlertDialog.Builder(this).setTitle("NOVA one-time permission setup")
+                    .setMessage("Grant only the capabilities you want. SMS and contacts use Android permissions; notification and accessibility access are separate system settings. Screen sharing requires Android approval for each new capture session. You can stop or revoke sharing anytime.")
+                    .setPositiveButton("Start permission setup",(d,w)->requestMissingPermissions())
+                    .setNegativeButton("Not now",null).show();
+            });
+            return "Approved laptop found. Use the permission checklist and controls below.";
+        });
+    }
+    void startCapture(){
+        if(!sharingEnabled(this)){text.setText("Start sharing first, then select screen viewing.");return;}
+        if(!notificationsAllowed(this)){text.setText("Enable sharing notifications first.");return;}
+        if(ScreenService.active()){text.setText("Screen sharing is already active. Open Live preview on NOVA.");return;}
+        if(capturePending)return;
+        new AlertDialog.Builder(this).setTitle("Start screen session")
+            .setMessage("Your approved laptop can view the screen until you stop sharing or Android ends the session. Protected screens remain hidden. Choose whether to permit mouse and keyboard controls for this session.")
+            .setNegativeButton("Cancel",null)
+            .setNeutralButton("View only",(d,w)->launchCapture(false))
+            .setPositiveButton("View and control",(d,w)->launchCapture(true)).show();
+    }
+    void launchCapture(boolean control){
+        if(capturePending)return;
+        setupCaptureControls=control;
+        try{
+            android.media.projection.MediaProjectionManager manager=getSystemService(android.media.projection.MediaProjectionManager.class);
+            capturePending=true;
+            // Use the standard OS chooser, including full display where supported.
+            startActivityForResult(manager.createScreenCaptureIntent(),7);
+        }catch(RuntimeException e){capturePending=false;text.setText("Screen permission could not open: "+e.getClass().getSimpleName());}
+    }
     void startSharing(){
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},2);return;
@@ -111,8 +173,19 @@ public class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] results){
         super.onRequestPermissionsResult(requestCode,permissions,results);
         if(requestCode==2&&results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)startSharing();
+        updatePermissions();
     }
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==7&&result==RESULT_OK&&data!=null&&sharingEnabled(this))startForegroundService(new Intent(this,ScreenService.class).putExtra("capture",data).putExtra("result",result));}
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);if(request!=7)return;
+        capturePending=false;
+        if(result!=RESULT_OK||data==null||!sharingEnabled(this)){text.setText("Screen sharing was not approved.");return;}
+        try{
+            startForegroundService(new Intent(this,ScreenService.class).putExtra("capture",data).putExtra("result",result).putExtra("controls",setupCaptureControls));
+            text.setText("Screen permission approved. Check the screen-sharing notification, then open Live preview on your laptop.");
+            ui.postDelayed(this::updatePermissions,1000);
+        }catch(RuntimeException e){text.setText("Could not start screen sharing: "+e.getClass().getSimpleName());}
+        setupCaptureControls=false;
+    }
     @Override public void onCreate(Bundle saved){super.onCreate(saved);LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(24,24,24,24);ScrollView scroll=new ScrollView(this);scroll.addView(root);setContentView(scroll);
         TextView title=new TextView(this);title.setText("NOVA Remote Companion");title.setTextSize(24);root.addView(title);
         TextView details=new TextView(this);details.setText("Pair your own laptop. With your approval, share model and battery status while the visible service runs. Stop sharing or revoke anytime.");root.addView(details);
@@ -120,11 +193,14 @@ public class MainActivity extends Activity {
         button(root,"Create invitation",v->job(()->{if(!code(this).isEmpty())throw new IOException("Revoke previous invitation first.");auth(this);String key=token();JSONObject data=new JSONObject().put("owner",uid).put("expires",System.currentTimeMillis()+300000);db(this,key,"","PUT",data.toString());prefs(this).edit().putString("code",key).commit();return "Copy invitation privately to your laptop:\n"+key+"\nExpires in 5 minutes. Tap Check pairing after requesting."; }));
         button(root,"Copy invitation",v->{String key=code(this);if(!key.isEmpty()){((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("NOVA invitation",key));Toast.makeText(this,"Copied. Share privately.",Toast.LENGTH_SHORT).show();}});
         button(root,"Check pairing",v->job(()->{pendingPeer="";JSONObject j=session(this);if(j.optBoolean("approved"))return "Approved pairing. Tap Start sharing to connect.";if(j.optLong("expires")<System.currentTimeMillis())return "Expired. Revoke and create a new invitation.";pendingPeer=j.optString("peer");return pendingPeer.isEmpty()?"Waiting for laptop request.":"Compare this laptop identity before approval:\n"+pendingPeer;}));
-        approve=button(root,"Approve matching laptop",v->{final String peer=pendingPeer;if(peer.isEmpty())return;new AlertDialog.Builder(this).setTitle("Authorize your laptop?").setMessage("Approve only if this matches your laptop identity:\n"+peer+"\nShare battery and model while the service is running.").setNegativeButton("Cancel",null).setPositiveButton("Approve",(d,w)->job(()->{JSONObject j=session(this);if(!peer.equals(j.optString("peer")))throw new IOException("Request changed");db(this,code(this),"/approved","PUT","true");pendingPeer="";return "Approved. Tap Start sharing."; })).show();});approve.setEnabled(false);
+        approve=button(root,"Approve matching laptop",v->{final String peer=pendingPeer;if(peer.isEmpty())return;new AlertDialog.Builder(this).setTitle("Authorize your laptop?").setMessage("Approve only if this matches your laptop identity:\n"+peer+"\nShare battery and model while the service is running.").setNegativeButton("Cancel",null).setPositiveButton("Approve",(d,w)->job(()->{JSONObject j=session(this);if(!peer.equals(j.optString("peer")))throw new IOException("Request changed");db(this,code(this),"/approved","PUT","true");pendingPeer="";runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())new AlertDialog.Builder(this).setTitle("Laptop paired").setMessage("Set up your chosen permissions now using the one-time setup button, then start sharing.").setPositiveButton("OK",null).show();});return "Approved. Use One-time permission setup, then Start sharing."; })).show();});approve.setEnabled(false);
         button(root,"Start sharing / auto reconnect",v->startSharing());
-        button(root,"Enable contacts and SMS permissions",v->requestPermissions(new String[]{Manifest.permission.READ_CONTACTS,Manifest.permission.SEND_SMS},3));
+        permissionsView=new TextView(this);root.addView(permissionsView);updatePermissions();
+        button(root,"One-time permission setup",v->setupPermissions());
+        button(root,"Grant missing SMS / contacts / notification permissions",v->requestMissingPermissions());
         button(root,"Enable notification access (app names only)",v->startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
-        button(root,"Allow screen viewing (10 minutes)",v->{if(!sharingEnabled(this)){text.setText("Start sharing first.");return;}android.media.projection.MediaProjectionManager manager=getSystemService(android.media.projection.MediaProjectionManager.class);startActivityForResult(Build.VERSION.SDK_INT>=34?manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()):manager.createScreenCaptureIntent(),7);});
+        button(root,"Enable accessibility for screen controls",v->startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        button(root,"Start screen mirroring",v->startCapture());
         button(root,"Stop screen viewing",v->{ScreenService.controls=false;stopService(new Intent(this,ScreenService.class));});
         button(root,"Enable interactive controls for this screen session",v->{if(!ScreenService.active()){text.setText("Start a screen viewing session first.");return;}new AlertDialog.Builder(this).setMessage("Allow the approved laptop to tap, swipe and navigate during this screen session? You can stop it at any time.").setNegativeButton("Cancel",null).setPositiveButton("Allow",(d,w)->{ScreenService.controls=true;startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));}).show();});
         button(root,"Stop sharing",v->{if(busy)return;stopSharing(this);text.setText("Sharing and automatic resume disabled. Pending SMS schedules cancelled. Desktop will mark the phone offline.");});
@@ -132,12 +208,12 @@ public class MainActivity extends Activity {
         if(sharingEnabled(this)&&!code(this).isEmpty()&&notificationsAllowed(this))startSharing();
     }
     public static class LinkService extends Service {
-        ScheduledExecutorService timer;volatile boolean stopped=false;long lastHeartbeat=0;
+        ScheduledExecutorService timer;volatile boolean stopped=false;long lastHeartbeat=0;boolean lastScreen=false,lastControl=false;
         Notification notification(String message){PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,LinkService.class).setAction("STOP"),PendingIntent.FLAG_IMMUTABLE);return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("NOVA device sharing").setContentText(message).setContentIntent(open).addAction(android.R.drawable.ic_menu_close_clear_cancel,"Stop",stop).setOngoing(true).build();}
         @Override public int onStartCommand(Intent i,int flags,int startId){if(i!=null&&"STOP".equals(i.getAction())){setSharing(this,false);prefs(this).edit().remove("scheduled_sms").commit();stopService(new Intent(this,ScreenService.class));getSystemService(NotificationManager.class).cancel(18);stopSelf();return START_NOT_STICKY;}if(timer!=null)return START_STICKY;
             if(!sharingEnabled(this)||code(this).isEmpty()||!notificationsAllowed(this)){stopSelf();return START_NOT_STICKY;}
             NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"NOVA connection",NotificationManager.IMPORTANCE_LOW));startForeground(17,notification("Connecting to approved laptop"));
-            timer=Executors.newSingleThreadScheduledExecutor();timer.scheduleWithFixedDelay(()->{try{if(stopped||!sharingEnabled(this)||!notificationsAllowed(this)){stopSelf();return;}JSONObject s=session(this);if(!s.optBoolean("approved")){setSharing(this,false);stopSelf();return;}if(stopped||!sharingEnabled(this))return;RemoteCommands.poll(this,s);if(System.currentTimeMillis()-lastHeartbeat<30000)return;BatteryManager bm=getSystemService(BatteryManager.class);int battery=bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);if(battery<0||battery>100)battery=-1;JSONObject d=new JSONObject().put("model",Build.MODEL.substring(0,Math.min(Build.MODEL.length(),120))).put("battery",battery).put("seen",new JSONObject().put(".sv","timestamp"));db(this,code(this),"/status","PUT",d.toString());lastHeartbeat=System.currentTimeMillis();if(!stopped)nm.notify(17,notification("Sharing battery and model with paired laptop"));}catch(Exception e){if(!stopped)nm.notify(17,notification("Offline / retrying — open app to check pairing"));}},0,2,TimeUnit.SECONDS);
+            timer=Executors.newSingleThreadScheduledExecutor();timer.scheduleWithFixedDelay(()->{try{if(stopped||!sharingEnabled(this)||!notificationsAllowed(this)){stopSelf();return;}JSONObject s=session(this);if(!s.optBoolean("approved")){setSharing(this,false);stopSelf();return;}if(stopped||!sharingEnabled(this))return;RemoteCommands.poll(this,s);boolean activeScreen=ScreenService.active(),activeControl=activeScreen&&ScreenService.controls&&RemoteInput.current!=null;if(System.currentTimeMillis()-lastHeartbeat<30000&&activeScreen==lastScreen&&activeControl==lastControl)return;BatteryManager bm=getSystemService(BatteryManager.class);int battery=bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);if(battery<0||battery>100)battery=-1;JSONObject d=new JSONObject().put("model",Build.MODEL.substring(0,Math.min(Build.MODEL.length(),120))).put("battery",battery).put("screen",activeScreen).put("controls",activeControl).put("seen",new JSONObject().put(".sv","timestamp"));db(this,code(this),"/status","PUT",d.toString());lastHeartbeat=System.currentTimeMillis();lastScreen=activeScreen;lastControl=activeControl;if(!stopped)nm.notify(17,notification("Sharing battery and model with paired laptop"));}catch(Exception e){if(!stopped)nm.notify(17,notification("Offline / retrying — open app to check pairing"));}},0,2,TimeUnit.SECONDS);
             return START_STICKY;}
         @Override public void onTimeout(int startId,int fgsType){stopSelf();resumeNotice(this);}
         @Override public void onDestroy(){stopped=true;stopService(new Intent(this,ScreenService.class));if(timer!=null)timer.shutdownNow();stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}

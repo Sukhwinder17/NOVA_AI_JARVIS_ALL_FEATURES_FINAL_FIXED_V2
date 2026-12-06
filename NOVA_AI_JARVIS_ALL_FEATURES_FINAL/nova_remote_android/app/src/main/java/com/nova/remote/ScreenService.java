@@ -13,20 +13,22 @@ public class ScreenService extends Service {
     static volatile ScreenService current;
     static volatile boolean controls=false;
     MediaProjection projection;VirtualDisplay display;ImageReader reader;HandlerThread thread;Handler worker;
-    volatile long deadline;volatile String latest;volatile long frameAt;int captureWidth,captureHeight;
+    volatile String latest;volatile long frameAt;int captureWidth,captureHeight;
     static android.util.DisplayMetrics metrics(Context c){android.util.DisplayMetrics dm=new android.util.DisplayMetrics();c.getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealMetrics(dm);return dm;}
     static boolean matchingDisplay(){ScreenService s=current;if(s==null)return false;android.util.DisplayMetrics dm=metrics(s);return dm.widthPixels==s.captureWidth&&dm.heightPixels==s.captureHeight;}
-    static boolean active(){ScreenService s=current;return s!=null&&SystemClock.elapsedRealtime()<s.deadline&&MainActivity.sharingEnabled(s);}
+    static boolean active(){ScreenService s=current;return s!=null&&MainActivity.sharingEnabled(s)&&MainActivity.notificationsAllowed(s);}
     static String frame()throws Exception{
         ScreenService s=current;if(!active()||!matchingDisplay()||s==null||s.latest==null||SystemClock.elapsedRealtime()-s.frameAt>5000)throw new Exception("Start an approved screen viewing session on the phone.");
         return s.latest;
     }
     @Override public int onStartCommand(Intent i,int flags,int id){
-        if(i==null||projection!=null||!MainActivity.sharingEnabled(this)||!MainActivity.notificationsAllowed(this)){stopSelf();return START_NOT_STICKY;}
+        if(i!=null&&"STOP".equals(i.getAction())){controls=false;stopSelf();return START_NOT_STICKY;}
+        if(projection!=null)return START_NOT_STICKY;
+        if(i==null||!MainActivity.sharingEnabled(this)||!MainActivity.notificationsAllowed(this)){stopSelf();return START_NOT_STICKY;}
         NotificationManager nm=getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("nova_screen","NOVA screen sharing",NotificationManager.IMPORTANCE_DEFAULT));
         PendingIntent stop=PendingIntent.getService(this,32,new Intent(this,ScreenService.class).setAction("STOP"),PendingIntent.FLAG_IMMUTABLE);
-        startForeground(32,new Notification.Builder(this,"nova_screen").setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("NOVA screen sharing").setContentText("Your approved laptop can view this screen for up to 10 minutes.").addAction(android.R.drawable.ic_menu_close_clear_cancel,"Stop",stop).setOngoing(true).build());
+        startForeground(32,new Notification.Builder(this,"nova_screen").setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("NOVA screen sharing").setContentText("Screen sharing active. Tap Stop to end the session.").addAction(android.R.drawable.ic_menu_close_clear_cancel,"Stop",stop).setOngoing(true).build());
         Intent data=i.getParcelableExtra("capture");
         if(data==null){stopSelf();return START_NOT_STICKY;}
         try{
@@ -48,9 +50,10 @@ public class ScreenService extends Service {
                 if(encoded.length()<=175000){latest=encoded;frameAt=SystemClock.elapsedRealtime();}
                 if(crop!=wide)crop.recycle();wide.recycle();
             }catch(Exception ignored){}},worker);
-            deadline=SystemClock.elapsedRealtime()+600000;controls=false;current=this;
+            controls=i.getBooleanExtra("controls",false);current=this;
             display=projection.createVirtualDisplay("NOVA screen",w,h,dm.densityDpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,reader.getSurface(),null,worker);
-            worker.postDelayed(this::stopSelf,600000);
+            // The OS projection token remains valid only for this approved session.
+            // Stop explicitly, on link shutdown, or on MediaProjection.Callback.onStop().
         }catch(Exception e){stopSelf();}
         return START_NOT_STICKY;
     }

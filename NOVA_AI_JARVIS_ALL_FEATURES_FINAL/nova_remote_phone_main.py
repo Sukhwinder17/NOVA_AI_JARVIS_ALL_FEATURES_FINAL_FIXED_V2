@@ -88,7 +88,7 @@ class Bridge:
         age=time.time()-s.get("seen",0)/1000
         if not s or age>95 or age< -60:
             return "PAIRED / OFFLINE\nOpen the companion and start sharing. Check both device clocks."
-        return f"PAIRED / ONLINE (recent heartbeat)\nModel: {s.get('model','Unknown')}\nBattery: {s.get('battery','Unknown')}%\nLast update: {max(0,int(age))} seconds ago"
+        return f"PAIRED / ONLINE (recent heartbeat)\nModel: {s.get('model','Unknown')}\nBattery: {s.get('battery','Unknown')}%\nLast update: {max(0,int(age))} seconds ago\nScreen: {'ACTIVE' if s.get('screen') else 'Not active'}\nControls: {'ENABLED' if s.get('controls') else 'Off'}"
     def command(self,action,args):
         code=self.profile.get("code","")
         if not code:raise RuntimeError("Pair your phone first.")
@@ -143,7 +143,7 @@ class RemoteDialog(QDialog):
     def __init__(self,parent):
         super().__init__(parent)
         self.setWindowTitle("NOVA / Remote Phone");self.resize(660,850)
-        layout=QVBoxLayout(self);layout.addWidget(QLabel("Internet-connected native companion — battery/status pilot"))
+        layout=QVBoxLayout(self);layout.addWidget(QLabel("Internet-connected companion — remote controls and approved screen sessions"))
         self.code=QLineEdit();self.code.setPlaceholderText("32-character invitation from Android app");layout.addWidget(self.code)
         self.output=QPlainTextEdit();self.output.setReadOnly(True);layout.addWidget(self.output)
         self.output.setStyleSheet("QPlainTextEdit { background-color: #08131c; color: #e7fdff; border: 1px solid #155066; padding: 8px; font-size: 13px; selection-background-color: #155066; selection-color: white; }")
@@ -164,7 +164,7 @@ class RemoteDialog(QDialog):
         for name,fn in [("Refresh screen",lambda:self.send_command("frame",{})),("Save screenshot",self.save_screen),("Live preview",self.toggle_preview),("Full screen",self.toggle_fullscreen)]:
             b=QPushButton(name);b.clicked.connect(fn);row.addWidget(b);self.buttons.append(b)
         layout.addLayout(row)
-        self.preview=False
+        self.preview=False;self.auto_screen=True;self.next_preview=0
         self.preview_timer=QTimer(self);self.preview_timer.timeout.connect(self.preview_tick);self.preview_timer.start(2500)
         self.code.returnPressed.connect(self.pair)
         self.timer=QTimer(self);self.timer.setTimerType(Qt.TimerType.CoarseTimer);self.timer.timeout.connect(self.auto_refresh);self.timer.start(15000)
@@ -172,15 +172,18 @@ class RemoteDialog(QDialog):
     def toggle_fullscreen(self):
         if self.isFullScreen():self.showNormal()
         else:self.showFullScreen()
+    def showEvent(self,event):
+        super().showEvent(event)
+        if self.auto_screen:QTimer.singleShot(0,self.refresh)
     def hideEvent(self,event):
         self.preview=False;self.frame_image=None;self.screen.clear();self.screen.setText("Phone screen — approve capture on Android first")
         super().hideEvent(event)
     def toggle_preview(self):
-        self.preview=not self.preview
+        self.preview=not self.preview;self.auto_screen=self.preview;self.next_preview=0
         self.state_label.setText("Live preview enabled (slow frames)" if self.preview else "Live preview stopped")
         if self.preview:self.preview_tick()
     def preview_tick(self):
-        if self.preview and self.isVisible() and not self.busy:self.send_command("frame",{})
+        if self.preview and self.isVisible() and not self.busy and time.monotonic()>=self.next_preview:self.send_command("frame",{})
     def save_screen(self):
         if self.frame_image is None:return
         path,_=QFileDialog.getSaveFileName(self,"Save phone screenshot","","PNG image (*.png)")
@@ -238,7 +241,12 @@ class RemoteDialog(QDialog):
                     self.frame_image=pix;self.screen.setPixmap(pix.scaled(320,560,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));s="Screen frame received"
                 else:s="Error: invalid screen image"
             except Exception:s="Error: invalid screen image"
-        if self.operation=="frame" and s.startswith("Error:"):self.preview=False;self.screen.clear();self.screen.setText("Screen unavailable");self.frame_image=None
+        if self.operation=="frame" and s.startswith("Error:"):
+            self.next_preview=time.monotonic()+8;self.screen.clear();self.screen.setText("Screen unavailable — waiting for active approved session");self.frame_image=None
+        if self.operation=="refresh" and self.isVisible() and self.auto_screen and "Screen: ACTIVE" in s:
+            self.preview=True
+        if self.operation=="refresh" and "Screen: Not active" in s:
+            self.preview=False;self.frame_image=None;self.screen.clear();self.screen.setText("Start screen mirroring on the phone")
         self.output.setPlainText(s)
         self.state_label.setText("Request failed - see details above." if s.startswith("Error:") else s.splitlines()[0])
         if self.operation in ("refresh","pair","forget"):print("[Remote Phone] "+s.splitlines()[0],flush=True)

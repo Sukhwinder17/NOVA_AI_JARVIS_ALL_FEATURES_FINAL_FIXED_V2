@@ -38,6 +38,12 @@
           },
           "$other": {
             ".validate": false
+          },
+          "screen": {
+            ".validate": "newData.isBoolean()"
+          },
+          "controls": {
+            ".validate": "newData.isBoolean()"
           }
         },
         "request": {
