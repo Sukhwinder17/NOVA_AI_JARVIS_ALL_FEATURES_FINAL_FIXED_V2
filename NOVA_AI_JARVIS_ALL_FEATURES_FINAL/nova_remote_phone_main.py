@@ -333,10 +333,10 @@ class RemoteNova(main.NovaWindow):
         self.fast_mirror=ScrcpyDialog(self)
         bar=QToolBar("Remote Phone",self);self.addToolBar(bar)
         self.remote_button=QPushButton("REMOTE PHONE");self.remote_button.clicked.connect(self.open_remote_phone);bar.addWidget(self.remote_button)
-        fast=QPushButton("FAST MIRROR · scrcpy");fast.clicked.connect(self.open_fast_mirror);bar.addWidget(fast)
+        fast=QPushButton("CONNECT & CONTROL PHONE");fast.clicked.connect(self.open_fast_mirror);bar.addWidget(fast)
     def open_fast_mirror(self):
         self.fast_mirror.show();self.fast_mirror.raise_();self.fast_mirror.activateWindow()
-        self.fast_mirror.refresh_devices()
+        self.fast_mirror.one_click()
     def open_remote_phone(self):
         self.remote_phone.show()
         self.remote_phone.raise_()

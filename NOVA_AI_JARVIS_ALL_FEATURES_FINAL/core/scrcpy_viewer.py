@@ -4,11 +4,13 @@ Firebase pairing is independent. No debugging settings or trust are changed here
 from __future__ import annotations
 import os
 import shutil
+import ipaddress
+import re
 from pathlib import Path
-from PyQt6.QtCore import QProcess, QProcessEnvironment, Qt
+from PyQt6.QtCore import QProcess, QProcessEnvironment, Qt, QSettings, QTimer
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
-    QPlainTextEdit, QLineEdit, QMessageBox,
+    QPlainTextEdit, QLineEdit, QMessageBox, QFormLayout,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,11 +42,25 @@ def find_adb(scrcpy):
     return (shutil.which(configured) if configured else None) or shutil.which("adb")
 
 
+def private_endpoint(value):
+    host, sep, port = value.strip().rpartition(":")
+    if not sep or not port.isdecimal() or not 1 <= int(port) <= 65535:
+        raise ValueError("Enter the displayed IP:port.")
+    try:
+        addr = ipaddress.IPv4Address(host)
+    except ValueError:
+        raise ValueError("Enter an IPv4 address and port.")
+    networks = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
+    if not any(addr in ipaddress.ip_network(net) for net in networks):
+        raise ValueError("Use a trusted local network or private tailnet endpoint only.")
+    return f"{addr}:{int(port)}"
+
+
 class ScrcpyDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("NOVA | Fast Android Mirror")
-        self.resize(620, 460)
+        self.resize(700, 650)
         layout = QVBoxLayout(self)
         title = QLabel("High-speed screen mirroring — scrcpy")
         layout.addWidget(title)
@@ -61,6 +77,35 @@ class ScrcpyDialog(QDialog):
         for button in (self.refresh_button, self.start_button, self.stop_button):
             row.addWidget(button)
         layout.addLayout(row)
+        self.settings = QSettings("NOVA", "FastMirror")
+        self.auto_launch = False
+        self.stage = "devices"
+        self.pending_code = ""
+        self.pending_connect = ""
+        self.attempted_saved = False
+        self.probe_timeout = QTimer(self)
+        self.probe_timeout.setSingleShot(True)
+        self.probe_timeout.timeout.connect(self.abort_probe)
+        form = QFormLayout()
+        self.pair_address = QLineEdit()
+        self.pair_address.setPlaceholderText("Phone pairing dialog IP:port")
+        self.pair_code = QLineEdit()
+        self.pair_code.setPlaceholderText("Six-digit Android code")
+        self.pair_code.setEchoMode(QLineEdit.EchoMode.Password)
+        self.connect_address = QLineEdit()
+        self.connect_address.setPlaceholderText("Wireless debugging main screen IP:port")
+        self.connect_address.setText(str(self.settings.value("endpoint", "")))
+        form.addRow("Pairing address", self.pair_address)
+        form.addRow("Pairing code", self.pair_code)
+        form.addRow("Connection address", self.connect_address)
+        layout.addLayout(form)
+        setup_row = QHBoxLayout()
+        self.pair_button = QPushButton("Pair & connect once")
+        self.pair_button.clicked.connect(self.pair_wireless)
+        self.connect_button = QPushButton("Connect & control phone")
+        self.connect_button.clicked.connect(self.one_click)
+        setup_row.addWidget(self.pair_button);setup_row.addWidget(self.connect_button)
+        layout.addLayout(setup_row)
         self.quality = QComboBox()
         self.quality.addItem("Balanced • up to 60 FPS / 4 Mbps", ("1280", "60", "4M"))
         self.quality.addItem("Slow network • up to 30 FPS / 2 Mbps", ("800", "30", "2M"))
@@ -75,7 +120,8 @@ class ScrcpyDialog(QDialog):
         layout.addWidget(self.log)
         self.probe = QProcess(self)
         self.probe.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        self.probe.finished.connect(self.devices_done)
+        self.probe.finished.connect(self.probe_done)
+        self.probe.started.connect(self.probe_started)
         self.probe.errorOccurred.connect(self.probe_error)
         self.player = QProcess(self)
         self.player.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -94,6 +140,92 @@ class ScrcpyDialog(QDialog):
         self.start_button.setEnabled(not probing and not running and self.devices.count() > 0 and bool(self.scrcpy))
         self.stop_button.setEnabled(running)
         self.devices.setEnabled(not running and not probing)
+        self.pair_button.setEnabled(not running and not probing)
+        self.connect_button.setEnabled(not running and not probing)
+
+    def prepare_tools(self):
+        self.scrcpy = find_scrcpy()
+        self.adb = find_adb(self.scrcpy)
+        if not self.scrcpy or not self.adb:
+            self.state.setText("Install scrcpy once: winget install --exact Genymobile.scrcpy")
+            self.sync_buttons()
+            return False
+        return True
+
+    def run_probe(self, stage, args):
+        self.stage = stage
+        self.probe.start(self.adb, args)
+        self.probe_timeout.start(20000)
+        self.sync_buttons()
+
+    def probe_started(self):
+        if self.stage == "pair":
+            self.probe.write((self.pending_code + "\n").encode("ascii"))
+            self.probe.closeWriteChannel()
+            self.pending_code = ""
+
+    def abort_probe(self):
+        self.pending_code = ""
+        self.auto_launch = False
+        self.stage = "aborted"
+        self.probe.kill()
+        self.state.setText("ADB timed out. Check wireless debugging and the displayed ports.")
+
+    def pair_wireless(self):
+        if self.probe.state() != QProcess.ProcessState.NotRunning or self.player.state() != QProcess.ProcessState.NotRunning:
+            return
+        try:
+            pairing = private_endpoint(self.pair_address.text())
+            endpoint = private_endpoint(self.connect_address.text())
+            code = self.pair_code.text().strip()
+            if not re.fullmatch(r"[0-9]{6}", code):
+                raise ValueError("Enter the six-digit code displayed on your phone.")
+            if pairing == endpoint:
+                raise ValueError("Pairing port and connection port are different. Check both Android screens.")
+        except ValueError as exc:
+            self.state.setText(str(exc));return
+        if not self.prepare_tools():return
+        self.pending_code = code
+        self.pair_code.clear()
+        self.pending_connect = endpoint
+        self.auto_launch = True
+        self.attempted_saved = True
+        self.state.setText("Pairing with your phone...")
+        self.run_probe("pair", ["pair", pairing])
+
+    def one_click(self):
+        if self.probe.state() != QProcess.ProcessState.NotRunning or self.player.state() != QProcess.ProcessState.NotRunning:
+            return
+        if not self.prepare_tools():return
+        self.auto_launch = True
+        self.attempted_saved = False
+        self.state.setText("Looking for your remembered authorized phone...")
+        self.run_probe("devices", ["devices", "-l"])
+
+    def probe_done(self, exit_code, exit_status):
+        self.probe_timeout.stop()
+        stage = self.stage
+        if stage == "devices":
+            self.devices_done(exit_code, exit_status)
+            return
+        result = bytes(self.probe.readAllStandardOutput()).decode("utf-8", "replace")
+        if stage == "pair":
+            self.pending_code = ""
+            if exit_code == 0 and "successfully paired" in result.lower():
+                self.state.setText("Paired. Connecting to the phone's debugging endpoint...")
+                self.run_probe("connect", ["connect", self.pending_connect])
+                return
+            self.auto_launch = False
+            self.state.setText("Pairing failed. Open a fresh pairing code on Android and check the pairing port.")
+        elif stage == "connect":
+            if exit_code == 0 and ("connected to" in result.lower() or "already connected" in result.lower()) and "failed" not in result.lower():
+                self.settings.setValue("endpoint", self.pending_connect)
+                self.settings.setValue("serial", self.pending_connect)
+                self.run_probe("devices", ["devices", "-l"])
+                return
+            self.auto_launch = False
+            self.state.setText("Could not reach the phone. Check the connection IP:port and network.")
+        self.sync_buttons()
 
     def refresh_devices(self):
         if self.probe.state() != QProcess.ProcessState.NotRunning or self.player.state() != QProcess.ProcessState.NotRunning:
@@ -105,10 +237,11 @@ class ScrcpyDialog(QDialog):
             self.state.setText("scrcpy or ADB not found. Install using the command above, then restart NOVA.")
             self.sync_buttons(); return
         self.state.setText("Checking authorized ADB devices...")
-        self.probe.start(self.adb, ["devices", "-l"])
-        self.sync_buttons()
+        self.auto_launch = False
+        self.run_probe("devices", ["devices", "-l"])
 
     def probe_error(self, _):
+        self.probe_timeout.stop();self.pending_code = "";self.auto_launch = False
         self.state.setText("Could not run ADB: " + self.probe.errorString())
         self.sync_buttons()
 
@@ -123,6 +256,19 @@ class ScrcpyDialog(QDialog):
                     serial = parts[0]
                     model = next((part[6:] for part in parts[2:] if part.startswith("model:")), "Android")
                     self.devices.addItem(f"{model} — {serial}", serial)
+        saved = str(self.settings.value("serial", ""))
+        index = self.devices.findData(saved) if saved else -1
+        if index >= 0:self.devices.setCurrentIndex(index)
+        if self.auto_launch:
+            if index >= 0:
+                self.auto_launch = False;self.start_mirror();return
+            if not self.attempted_saved:
+                try: endpoint = private_endpoint(self.connect_address.text())
+                except ValueError: endpoint = ""
+                if endpoint:
+                    self.attempted_saved = True;self.pending_connect = endpoint
+                    self.run_probe("connect", ["connect", endpoint]);return
+            self.auto_launch = False
         self.state.setText("Select your authorized phone, then Start fast mirror." if self.devices.count()
                            else "No authorized device. Connect USB or use Android Wireless debugging; accept the phone's authorization prompt.")
         self.sync_buttons()
@@ -133,6 +279,9 @@ class ScrcpyDialog(QDialog):
         serial = self.devices.currentData()
         if not serial or not self.scrcpy or not self.adb:
             return
+        self.settings.setValue("serial", str(serial))
+        try:self.settings.setValue("endpoint", private_endpoint(str(serial)))
+        except ValueError:pass
         size, fps, bitrate = self.quality.currentData()
         env = QProcessEnvironment.systemEnvironment()
         env.insert("ADB", self.adb)
