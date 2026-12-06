@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NOVA Device Pairing</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#0b141c;color:#e1f5f5;font:16px system-ui}main{max-width:560px;margin:5vh auto;padding:24px;border:1px solid #315463;border-radius:14px;background:#13242f}button,input{width:100%;margin:8px 0;padding:12px;border:1px solid #486878;border-radius:7px;font:inherit}button{background:#a4e9df;color:#10252d;cursor:pointer}input{background:#0b1923;color:white}button:disabled{opacity:.5}p{overflow-wrap:anywhere;line-height:1.5}code{user-select:all;overflow-wrap:anywhere}[hidden]{display:none!important}</style></head>
+<body><main><h1>NOVA / Device Pairing</h1><p>Free connectivity test. Open this page on your own phone and laptop. No SMS, phone-number verification, or native phone controls.</p>
+<button id="create" disabled>On phone: create invitation</button>
+<label for="code">Invitation from your phone</label><input id="code" placeholder="32-character pairing code" autocomplete="off" spellcheck="false"><button id="join" disabled>On laptop: request connection</button>
+<section id="session" hidden><p id="invite"></p><p id="fingerprint"></p><button id="approve" hidden>Approve matching laptop</button><button id="revoke" hidden>Revoke connection</button></section>
+<p id="status" role="status">Initializing...</p></main>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import {getAuth,signInAnonymously,setPersistence,browserLocalPersistence} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import {getDatabase,ref,set,remove,onValue,get} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+const $=id=>document.getElementById(id), status=s=>$("status").textContent=s;
+let db,uid,session,role,unsubscribe,busy=false;
+function lock(v){busy=v;$("create").disabled=v||!!session;$("join").disabled=v||!!session;$("approve").disabled=v;$("revoke").disabled=v}
+function clear(){if(unsubscribe)unsubscribe();unsubscribe=null;session=null;role=null;$("session").hidden=true;$("approve").hidden=true;$("revoke").hidden=true;$("invite").textContent="";$("fingerprint").textContent="";lock(false)}
+function watch(code,who){session=code;role=who;$("session").hidden=false;lock(false);const node=ref(db,"novaPairV1/"+code);
+unsubscribe=onValue(node,snap=>{const d=snap.val();if(!d){clear();status("Connection revoked or expired.");return}
+$("approve").hidden=who!=="phone"||!d.peer||d.approved===true;
+$("revoke").hidden=who!=="phone";
+$("fingerprint").textContent=d.peer?"Laptop identity: "+d.peer+" — compare on both screens before approval.":"Waiting for laptop request.";
+status(d.approved===true?"Paired: authenticated connection confirmed. Keep this page open for the test.":d.peer?"Request received. Approve only if the laptop identity matches.":"Invitation ready. Expires after five minutes if not approved.");
+},e=>{clear();status("Connection unavailable: "+e.message)});}
+try{const res=await fetch("/__/firebase/init.json",{cache:"no-store"});if(!res.ok)throw Error("Deploy to Firebase Hosting first.");const config=await res.json();if(config.projectId!=="nova-phone-connect")throw Error("Unexpected project.");config.databaseURL="https://nova-phone-connect-default-rtdb.asia-southeast1.firebasedatabase.app";const app=initializeApp(config),auth=getAuth(app);await setPersistence(auth,browserLocalPersistence);await auth.authStateReady();if(!auth.currentUser)await signInAnonymously(auth);if(!auth.currentUser.isAnonymous)throw Error("Use a separate browser or private window for this anonymous pairing test.");uid=auth.currentUser.uid;db=getDatabase(app);lock(false);status("Ready. This device identity: "+uid);
+$("create").onclick=async()=>{if(busy||session)return;lock(true);try{const token=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");const offset=(await get(ref(db,".info/serverTimeOffset"))).val()||0;await set(ref(db,"novaPairV1/"+token),{owner:uid,expires:Math.floor(Date.now()+offset+300000)});$("invite").textContent="Copy invitation privately to your laptop: "+token;watch(token,"phone")}catch(e){status(e.message)}finally{lock(false)}};
+$("join").onclick=async()=>{if(busy||session)return;const token=$("code").value.trim().toLowerCase();if(!/^[a-f0-9]{32}$/.test(token)){status("Enter the full invitation.");return}lock(true);try{await set(ref(db,"novaPairV1/"+token+"/peer"),uid);$("code").value="";watch(token,"laptop")}catch(e){status("Invitation unavailable, expired, already used, or rules not deployed.")}finally{lock(false)}};
+$("approve").onclick=async()=>{if(busy||role!=="phone"||!session)return;if(!confirm("Confirm the laptop identity matches your own laptop and authorize this test connection."))return;lock(true);try{await set(ref(db,"novaPairV1/"+session+"/approved"),true)}catch(e){status(e.message)}finally{lock(false)}};
+$("revoke").onclick=async()=>{if(busy||role!=="phone"||!session)return;lock(true);try{await remove(ref(db,"novaPairV1/"+session));clear();status("Connection revoked.")}catch(e){status(e.message)}finally{lock(false)}};
+}catch(e){status(e.code||e.message)}
+</script></body></html>
