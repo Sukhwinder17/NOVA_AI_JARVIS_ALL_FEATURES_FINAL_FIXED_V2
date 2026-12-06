@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NOVA | Phone verification</title><style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b141c;color:#e1f5f5;font:16px system-ui}main{width:min(440px,94vw);padding:30px;border:1px solid #315463;border-radius:14px;background:#13242f}h1{font-size:24px;letter-spacing:2px}p{color:#afc4ce;line-height:1.5}label{display:block;margin-top:20px}input,button{width:100%;padding:12px;margin:8px 0;border-radius:7px;font:inherit}input{background:#0b1923;color:white;border:1px solid #486878}button{background:#a4e9df;color:#10252d;border:0;font-weight:700;cursor:pointer}button:disabled{opacity:.5;cursor:default}#status{white-space:pre-wrap;overflow-wrap:anywhere}small{color:#afc4ce} [hidden]{display:none!important}
+</style></head><body><main><h1>NOVA / PHONE CONNECT</h1><p>Verify your own mobile number. This does not grant access to a phone.</p>
+<section id="login"><label for="phone">Mobile number with country code</label><input id="phone" type="tel" placeholder="+91..." autocomplete="tel"><small>Google processes your number for authentication and abuse prevention. SMS charges may apply.</small><div id="captcha"></div><button id="send" disabled>Send verification code</button><section id="verify" hidden><label for="otp">SMS verification code</label><input id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"><button id="confirm">Verify number</button></section></section>
+<section id="signed" hidden><p id="account"></p><p>Account verified. Device pairing and Android permissions are still required. No phone controls are enabled by this page.</p><button id="logout">Sign out</button></section><p id="status" role="status">Initializing secure sign-in…</p></main>
+<script type="module">
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
+import {getAuth,setPersistence,browserSessionPersistence,RecaptchaVerifier,signInWithPhoneNumber,onAuthStateChanged,signOut} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+const $=id=>document.getElementById(id);
+let auth, verifier, confirmation, busy=false;
+function status(s){$('status').textContent=s}
+function lock(v){busy=v;$('send').disabled=v;$('confirm').disabled=v;$('phone').disabled=v}
+async function captcha(){if(verifier)verifier.clear();$('captcha').replaceChildren();verifier=new RecaptchaVerifier(auth,'captcha',{size:'normal'});await verifier.render()}
+try {
+ const res=await fetch('/__/firebase/init.json',{cache:'no-store'});
+ if(!res.ok)throw Error('Deploy this page to the configured Firebase Hosting site first.');
+ const config=await res.json();
+ if(config.projectId!=='nova-phone-connect')throw Error('Unexpected Firebase project.');
+ auth=getAuth(initializeApp(config));
+ await setPersistence(auth,browserSessionPersistence);
+ onAuthStateChanged(auth,user=>{
+ $('login').hidden=!!user;$('signed').hidden=!user;
+ if(user){$('account').textContent='Verified account: '+(user.phoneNumber||'');status('Number verified. Phone not yet paired.')}
+ });
+ await captcha();$('send').disabled=false;status('Ready for verification.');
+ $('send').onclick=async()=>{
+ if(busy)return;
+ let number=$('phone').value.replace(/[\s()-]/g,'');if(/^\d{10}$/.test(number))number='+91'+number;
+ if(!/^\+[1-9]\d{7,14}$/.test(number)){status('Enter a valid international mobile number.');return}
+ lock(true);confirmation=null;$('verify').hidden=true;
+ try{confirmation=await signInWithPhoneNumber(auth,number,verifier);$('verify').hidden=false;status('Code requested. Check your SMS.');$('otp').focus()}
+ catch(e){status(e.code||e.message);try{await captcha()}catch(err){status(err.code||err.message)}}
+ finally{lock(false)}
+ };
+ $('confirm').onclick=async()=>{
+ if(busy||!confirmation)return;
+ const code=$('otp').value.trim();if(!/^\d{6}$/.test(code)){status('Enter the six-digit code.');return}
+ lock(true);try{await confirmation.confirm(code);$('otp').value='';confirmation=null;status('Number verified. Phone not yet paired.')}catch(e){status(e.code||e.message)}finally{lock(false)}
+ };
+ $('logout').onclick=async()=>{try{await signOut(auth);confirmation=null;$('verify').hidden=true;await captcha();status('Signed out.')}catch(e){status(e.code||e.message)}};
+}catch(e){status(e.code||e.message)}
+</script></body></html>
