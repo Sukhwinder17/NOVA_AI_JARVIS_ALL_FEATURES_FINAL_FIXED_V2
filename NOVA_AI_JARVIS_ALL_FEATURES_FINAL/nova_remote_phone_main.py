@@ -1,11 +1,13 @@
 """Remote status pilot. No ADB or browser needed after native pairing."""
-import os, json, time, re, threading
+import os, json, time, re, threading, uuid, base64
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.parse import urlencode
 from urllib.error import HTTPError
 import win32crypt
 from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot, QTimer, Qt
+from PyQt6.QtGui import QPixmap
+from PyQt6.QtWidgets import QInputDialog, QComboBox, QHBoxLayout, QFileDialog
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QToolBar, QMessageBox, QPlainTextEdit
 import main
 
@@ -87,6 +89,31 @@ class Bridge:
         if not s or age>95 or age< -60:
             return "PAIRED / OFFLINE\nOpen the companion and start sharing. Check both device clocks."
         return f"PAIRED / ONLINE (recent heartbeat)\nModel: {s.get('model','Unknown')}\nBattery: {s.get('battery','Unknown')}%\nLast update: {max(0,int(age))} seconds ago"
+    def command(self,action,args):
+        code=self.profile.get("code","")
+        if not code:raise RuntimeError("Pair your phone first.")
+        d=self.db(code)
+        if not d or d.get("peer")!=self.profile["uid"] or not d.get("approved"):raise RuntimeError("Pairing not approved.")
+        if time.time()-(d.get("status") or {}).get("seen",0)/1000>95:raise RuntimeError("Phone offline.")
+        old=d.get("request")
+        if old and old.get("expires",0)>time.time()*1000:raise RuntimeError("Previous command still pending; wait for its expiry.")
+        self.db(code,"/response","DELETE")
+        self.db(code,"/request","DELETE")
+        rid=uuid.uuid4().hex
+        self.db(code,"/request","PUT",{"id":rid,"action":action,"args":json.dumps(args,ensure_ascii=False),"expires":int(time.time()*1000)+60000})
+        deadline=time.monotonic()+45
+        try:
+            while time.monotonic()<deadline:
+                result=self.db(code,"/response")
+                if result and result.get("id")==rid:
+                    if not result.get("ok"):raise RuntimeError(result.get("value","Phone rejected command"))
+                    return result["value"]
+                time.sleep(1)
+            raise RuntimeError("No execution confirmation. Do not automatically retry SMS.")
+        finally:
+            try:
+                self.db(code,"/response","DELETE");self.db(code,"/request","DELETE")
+            except Exception:pass
     def forget(self):
         self.profile.pop("code",None);self.save()
         return "Local pairing forgotten. Revoke it on the phone to remove remote access."
@@ -96,7 +123,7 @@ class Bus(QObject):
 class RemoteDialog(QDialog):
     def __init__(self,parent):
         super().__init__(parent)
-        self.setWindowTitle("NOVA / Remote Phone");self.resize(520,400)
+        self.setWindowTitle("NOVA / Remote Phone");self.resize(660,850)
         layout=QVBoxLayout(self);layout.addWidget(QLabel("Internet-connected native companion — battery/status pilot"))
         self.code=QLineEdit();self.code.setPlaceholderText("32-character invitation from Android app");layout.addWidget(self.code)
         self.output=QPlainTextEdit();self.output.setReadOnly(True);layout.addWidget(self.output)
@@ -107,9 +134,59 @@ class RemoteDialog(QDialog):
         self.buttons=[];self.operation="";self.auto_enabled=True
         for label,fn in [("Request connection",self.pair),("Reconnect / refresh status",self.refresh),("Forget local pairing",self.forget)]:
             b=QPushButton(label);b.setAutoDefault(False);b.setDefault(False);b.clicked.connect(fn);layout.addWidget(b);self.buttons.append(b)
+        self.actions=QComboBox()
+        self.actions.addItems(["ring","info","network","contacts","notifications","sms","schedule","schedules","cancel","frame","tap","swipe","back","home","recents","type"])
+        layout.addWidget(self.actions)
+        cmd=QPushButton("Run remote feature");cmd.clicked.connect(self.remote_command);layout.addWidget(cmd);self.buttons.append(cmd)
+        self.screen=QLabel("Phone screen — approve capture on Android first");self.screen.setAlignment(Qt.AlignmentFlag.AlignCenter);layout.addWidget(self.screen)
+        self.screen.setMinimumHeight(100)
+        self.frame_image=None
+        row=QHBoxLayout()
+        for name,fn in [("Refresh screen",lambda:self.send_command("frame",{})),("Save screenshot",self.save_screen),("Live preview",self.toggle_preview)]:
+            b=QPushButton(name);b.clicked.connect(fn);row.addWidget(b);self.buttons.append(b)
+        layout.addLayout(row)
+        self.preview=False
+        self.preview_timer=QTimer(self);self.preview_timer.timeout.connect(self.preview_tick);self.preview_timer.start(2500)
         self.code.returnPressed.connect(self.pair)
         self.timer=QTimer(self);self.timer.setTimerType(Qt.TimerType.CoarseTimer);self.timer.timeout.connect(self.auto_refresh);self.timer.start(15000)
         QTimer.singleShot(0,self.auto_refresh)
+    def toggle_preview(self):
+        self.preview=not self.preview
+        self.state_label.setText("Live preview enabled (slow frames)" if self.preview else "Live preview stopped")
+        if self.preview:self.preview_tick()
+    def preview_tick(self):
+        if self.preview and self.isVisible() and not self.busy:self.send_command("frame",{})
+    def save_screen(self):
+        if self.frame_image is None:return
+        path,_=QFileDialog.getSaveFileName(self,"Save phone screenshot","","PNG image (*.png)")
+        if path:self.frame_image.save(path,"PNG")
+    def send_command(self,action,args):
+        if self.busy:return
+        self.run(lambda b:b.command(action,args),"frame" if action=="frame" else "command")
+    def remote_command(self):
+        action=self.actions.currentText();args={}
+        def ask(label):
+            value,ok=QInputDialog.getText(self,"Remote phone",label)
+            if not ok:raise ValueError("Cancelled")
+            return value
+        try:
+            if action=="contacts":args["query"]=ask("Contact name")
+            if action in ("sms","schedule"):
+                args["number"]=ask("Recipient phone number");args["message"]=ask("Exact SMS text")
+                if action=="schedule":
+                    from datetime import datetime
+                    args["when"]=int(datetime.strptime(ask("Local time YYYY-MM-DD HH:MM"),"%Y-%m-%d %H:%M").timestamp()*1000)
+                    if args["when"]<=time.time()*1000:raise ValueError("Choose a future time")
+                if QMessageBox.question(self,"Confirm SMS",f"{args['number']}\\n{args['message']}\\nConfirm this {action}?")!=QMessageBox.StandardButton.Yes:return
+            if action=="cancel":args["id"]=ask("Schedule ID")
+            if action=="type":args["text"]=ask("Text to replace in the focused field")
+            if action in ("tap","swipe"):
+                values=[float(x) for x in ask("Normalized screen coordinates 0–1: x,y"+(",x2,y2" if action=="swipe" else "")).split(",")]
+                keys=["x","y","x2","y2"] if action=="swipe" else ["x","y"]
+                if len(values)!=len(keys) or not all(0<=x<=1 for x in values):raise ValueError("Invalid coordinates")
+                args=dict(zip(keys,values))
+            self.send_command(action,args)
+        except ValueError as e:self.state_label.setText(str(e))
     def run(self,fn,operation="refresh"):
         if self.busy:return
         self.busy=True;self.operation=operation
@@ -127,10 +204,19 @@ class RemoteDialog(QDialog):
         threading.Thread(target=work,daemon=True).start()
     @pyqtSlot(str)
     def on_worker_result(self,s):
-        self.busy=False;self.output.setPlainText(s)
+        self.busy=False
+        if self.operation=="frame" and not s.startswith("Error:"):
+            pix=QPixmap()
+            try:
+                if pix.loadFromData(base64.b64decode(s,validate=True)):
+                    self.frame_image=pix;self.screen.setPixmap(pix.scaled(320,560,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));s="Screen frame received"
+                else:s="Error: invalid screen image"
+            except Exception:s="Error: invalid screen image"
+        if self.operation=="frame" and s.startswith("Error:"):self.preview=False;self.screen.clear();self.screen.setText("Screen unavailable");self.frame_image=None
+        self.output.setPlainText(s)
         self.state_label.setText("Request failed - see details above." if s.startswith("Error:") else s.splitlines()[0])
-        print("[Remote Phone] "+s.splitlines()[0],flush=True)
-        if self.parent() is not None and hasattr(self.parent(),"remote_button"):
+        if self.operation in ("refresh","pair","forget"):print("[Remote Phone] "+s.splitlines()[0],flush=True)
+        if self.operation in ("refresh","pair","forget") and self.parent() is not None and hasattr(self.parent(),"remote_button"):
             label="REMOTE PHONE · ONLINE" if s.startswith("PAIRED / ONLINE") else "REMOTE PHONE · OFFLINE" if s.startswith("PAIRED / OFFLINE") else "REMOTE PHONE · CHECK" if s.startswith("Error:") else "REMOTE PHONE"
             self.parent().remote_button.setText(label)
         for b in self.buttons:b.setEnabled(True)

@@ -39,6 +39,41 @@
           "$other": {
             ".validate": false
           }
+        },
+        "request": {
+          ".write": "auth != null && data.parent().child('approved').val() == true && data.parent().child('peer').val() == auth.uid && (!newData.exists() || !data.exists())",
+          ".validate": "newData.hasChildren(['id','action','args','expires'])",
+          "id": {
+            ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)"
+          },
+          "action": {
+            ".validate": "newData.isString() && newData.val().matches(/^(ring|info|network|contacts|notifications|sms|schedule|schedules|cancel|frame|tap|swipe|back|home|recents|type)$/)"
+          },
+          "args": {
+            ".validate": "newData.isString() && newData.val().length <= 4000"
+          },
+          "expires": {
+            ".validate": "newData.isNumber() && newData.val() > now && newData.val() <= now + 90000"
+          },
+          "$other": {
+            ".validate": false
+          }
+        },
+        "response": {
+          ".write": "auth != null && data.parent().child('approved').val() == true && (data.parent().child('owner').val() == auth.uid || (data.parent().child('peer').val() == auth.uid && !newData.exists()))",
+          ".validate": "newData.hasChildren(['id','ok','value']) && newData.child('id').val() == newData.parent().child('request').child('id').val()",
+          "id": {
+            ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)"
+          },
+          "ok": {
+            ".validate": "newData.isBoolean()"
+          },
+          "value": {
+            ".validate": "newData.isString() && newData.val().length <= 180000"
+          },
+          "$other": {
+            ".validate": false
+          }
         }
       }
     }
