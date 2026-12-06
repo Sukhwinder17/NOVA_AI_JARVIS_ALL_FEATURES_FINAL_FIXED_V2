@@ -1,0 +1,120 @@
+"""Remote status pilot. No ADB or browser needed after native pairing."""
+import os, json, time, re, threading
+from pathlib import Path
+from urllib.request import Request, urlopen
+from urllib.parse import urlencode
+from urllib.error import HTTPError
+import win32crypt
+from PyQt6.QtCore import QObject, pyqtSignal, QTimer
+from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QToolBar, QMessageBox, QPlainTextEdit
+import main
+
+HOST="https://nova-phone-connect.web.app/__/firebase/init.json"
+DB="https://nova-phone-connect-default-rtdb.asia-southeast1.firebasedatabase.app"
+PROFILE=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"NOVA"/"remote_link.dpapi"
+def http(url, method="GET", payload=None, form=False):
+    body=None if payload is None else (urlencode(payload) if form else json.dumps(payload)).encode()
+    req=Request(url, data=body,method=method,headers={"Content-Type":"application/x-www-form-urlencoded" if form else "application/json"})
+    try:
+        with urlopen(req,timeout=15) as r:
+            raw=r.read(262145)
+            if len(raw)>262144:raise RuntimeError("Response too large")
+            return json.loads(raw)
+    except HTTPError as e:
+        raise RuntimeError(f"Firebase rejected the request ({e.code}). Check pairing, authentication and rules.") from None
+
+class Bridge:
+    def __init__(self):
+        self.profile={}
+        if PROFILE.exists():
+            self.profile=json.loads(win32crypt.CryptUnprotectData(PROFILE.read_bytes(),None,None,None,0)[1])
+        self.token="";self.expiry=0;self.key=""
+    def save(self):
+        PROFILE.parent.mkdir(parents=True,exist_ok=True)
+        raw=json.dumps(self.profile).encode()
+        temp=PROFILE.with_suffix(".tmp")
+        temp.write_bytes(win32crypt.CryptProtectData(raw,"NOVA remote link",None,None,None,0))
+        temp.replace(PROFILE)
+    def auth(self):
+        if self.token and time.monotonic()<self.expiry:return
+        if not self.key:
+            c=http(HOST)
+            if c.get("projectId")!="nova-phone-connect":raise RuntimeError("Unexpected Firebase project")
+            self.key=c["apiKey"]
+        if self.profile.get("refresh"):
+            j=http("https://securetoken.googleapis.com/v1/token?"+urlencode({"key":self.key}),"POST",{"grant_type":"refresh_token","refresh_token":self.profile["refresh"]},True)
+            self.profile.update(refresh=j["refresh_token"],uid=j["user_id"]);self.token=j["id_token"]
+        else:
+            j=http("https://identitytoolkit.googleapis.com/v1/accounts:signUp?"+urlencode({"key":self.key}),"POST",{"returnSecureToken":True})
+            self.profile.update(refresh=j["refreshToken"],uid=j["localId"]);self.token=j["idToken"]
+        self.expiry=time.monotonic()+3000;self.save()
+    def db(self,code,suffix="",method="GET",payload=None):
+        if not re.fullmatch(r"[a-f0-9]{32}",code):raise RuntimeError("Enter the full invitation")
+        self.auth()
+        return http(DB+"/novaPairV1/"+code+suffix+".json?"+urlencode({"auth":self.token}),method,payload)
+    def pair(self,code):
+        self.auth()
+        self.db(code,"/peer","PUT",self.profile["uid"])
+        self.profile["code"]=code;self.save()
+        return "Connection requested.\nLaptop identity: "+self.profile["uid"]+"\nCompare this on the phone and approve, then start sharing."
+    def status(self):
+        if not self.profile.get("code"):
+            return "No saved pairing. Create an invitation on the native Android app."
+        d=self.db(self.profile["code"])
+        if not d or d.get("peer")!=self.profile["uid"]:raise RuntimeError("Pairing unavailable. Revoke and pair again if needed.")
+        if not d.get("approved"):
+            return "Waiting for phone approval.\nLaptop identity: "+self.profile["uid"]
+        s=d.get("status") or {}
+        age=time.time()-s.get("seen",0)/1000
+        if not s or age>95 or age< -60:
+            return "PAIRED / OFFLINE\nOpen the companion and start sharing. Check both device clocks."
+        return f"PAIRED / ONLINE (recent heartbeat)\nModel: {s.get('model','Unknown')}\nBattery: {s.get('battery','Unknown')}%\nLast update: {max(0,int(age))} seconds ago"
+    def forget(self):
+        self.profile.pop("code",None);self.save()
+        return "Local pairing forgotten. Revoke it on the phone to remove remote access."
+
+class Bus(QObject):
+    result=pyqtSignal(str)
+class RemoteDialog(QDialog):
+    def __init__(self,parent):
+        super().__init__(parent)
+        self.setWindowTitle("NOVA / Remote Phone");self.resize(520,400)
+        layout=QVBoxLayout(self);layout.addWidget(QLabel("Internet-connected native companion — battery/status pilot"))
+        self.code=QLineEdit();self.code.setPlaceholderText("32-character invitation from Android app");layout.addWidget(self.code)
+        self.output=QPlainTextEdit();self.output.setReadOnly(True);layout.addWidget(self.output)
+        self.bridge=None;self.busy=False;self.bus=Bus(self);self.bus.result.connect(self.done)
+        for label,fn in [("Request connection",self.pair),("Reconnect / refresh status",self.refresh),("Forget local pairing",self.forget)]:
+            b=QPushButton(label);b.clicked.connect(fn);layout.addWidget(b)
+        self.timer=QTimer(self);self.timer.timeout.connect(self.refresh);self.timer.start(15000)
+        self.refresh()
+    def run(self,fn):
+        if self.busy:return
+        self.busy=True
+        def work():
+            try:
+                if self.bridge is None:self.bridge=Bridge()
+                answer=fn(self.bridge)
+            except Exception as e:answer=str(e)
+            self.bus.result.emit(answer)
+        threading.Thread(target=work,daemon=True).start()
+    def done(self,s):
+        self.busy=False;self.output.setPlainText(s)
+    def pair(self):
+        code=self.code.text().strip().lower()
+        if not re.fullmatch(r"[a-f0-9]{32}",code):self.output.setPlainText("Enter full invitation.");return
+        self.run(lambda b:b.pair(code));self.code.clear()
+    def refresh(self):
+        self.run(lambda b:b.status())
+    def forget(self):
+        if QMessageBox.question(self,"Forget","Forget saved pairing on this laptop? Also revoke it on the phone.")==QMessageBox.StandardButton.Yes:
+            self.run(lambda b:b.forget())
+
+class RemoteNova(main.NovaWindow):
+    def __init__(self,orchestrator):
+        super().__init__(orchestrator)
+        self.remote_phone=RemoteDialog(self)
+        bar=QToolBar("Remote Phone",self);self.addToolBar(bar)
+        b=QPushButton("REMOTE PHONE");b.clicked.connect(self.remote_phone.show);bar.addWidget(b)
+if __name__=="__main__":
+    main.NovaWindow=RemoteNova
+    raise SystemExit(main.main())
