@@ -95,7 +95,7 @@ public class MainActivity extends Activity {
     String permissionSummary(){
         boolean contacts=checkSelfPermission(Manifest.permission.READ_CONTACTS)==PackageManager.PERMISSION_GRANTED;
         boolean sms=checkSelfPermission(Manifest.permission.SEND_SMS)==PackageManager.PERMISSION_GRANTED;
-        boolean listener=((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).isNotificationListenerAccessGranted(new ComponentName(this,RemoteNotifications.class));
+        boolean listener=Build.VERSION.SDK_INT>=27?getSystemService(NotificationManager.class).isNotificationListenerAccessGranted(new ComponentName(this,RemoteNotifications.class)):RemoteNotifications.current!=null;
         boolean input=RemoteInput.current!=null;
         return "Connection: "+(sharingEnabled(this)?"Enabled":"Not started")
             +"\nSharing notifications: "+(notificationsAllowed(this)?"Allowed":"Required")
@@ -147,8 +147,11 @@ public class MainActivity extends Activity {
         try{
             android.media.projection.MediaProjectionManager manager=getSystemService(android.media.projection.MediaProjectionManager.class);
             capturePending=true;
-            // Use the standard OS chooser, including full display where supported.
-            startActivityForResult(manager.createScreenCaptureIntent(),7);
+            // Request whole-display consent for interactive controls. If unsupported, view only.
+            Intent request;
+            try{request=control&&Build.VERSION.SDK_INT>=34?manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()):manager.createScreenCaptureIntent();}
+            catch(RuntimeException unsupported){setupCaptureControls=false;request=manager.createScreenCaptureIntent();}
+            startActivityForResult(request,7);
         }catch(RuntimeException e){capturePending=false;text.setText("Screen permission could not open: "+e.getClass().getSimpleName());}
     }
     void startSharing(){

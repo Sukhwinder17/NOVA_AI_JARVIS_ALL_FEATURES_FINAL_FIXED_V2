@@ -15,10 +15,11 @@ public class ScreenService extends Service {
     MediaProjection projection;VirtualDisplay display;ImageReader reader;HandlerThread thread;Handler worker;
     volatile String latest;volatile long frameAt;int captureWidth,captureHeight;
     static android.util.DisplayMetrics metrics(Context c){android.util.DisplayMetrics dm=new android.util.DisplayMetrics();c.getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealMetrics(dm);return dm;}
+    static boolean unlocked(){ScreenService s=current;return s!=null&&!s.getSystemService(KeyguardManager.class).isKeyguardLocked();}
     static boolean matchingDisplay(){ScreenService s=current;if(s==null)return false;android.util.DisplayMetrics dm=metrics(s);return dm.widthPixels==s.captureWidth&&dm.heightPixels==s.captureHeight;}
     static boolean active(){ScreenService s=current;return s!=null&&MainActivity.sharingEnabled(s)&&MainActivity.notificationsAllowed(s);}
     static String frame()throws Exception{
-        ScreenService s=current;if(!active()||!matchingDisplay()||s==null||s.latest==null||SystemClock.elapsedRealtime()-s.frameAt>5000)throw new Exception("Start an approved screen viewing session on the phone.");
+        ScreenService s=current;if(!active()||!unlocked()||!matchingDisplay()||s==null||s.latest==null||SystemClock.elapsedRealtime()-s.frameAt>5000)throw new Exception("Start an approved screen viewing session on the phone.");
         return s.latest;
     }
     @Override public int onStartCommand(Intent i,int flags,int id){
@@ -35,7 +36,9 @@ public class ScreenService extends Service {
             projection=getSystemService(MediaProjectionManager.class).getMediaProjection(i.getIntExtra("result",0),data);
             if(projection==null){stopSelf();return START_NOT_STICKY;}
             thread=new HandlerThread("nova-capture");thread.start();worker=new Handler(thread.getLooper());
-            projection.registerCallback(new MediaProjection.Callback(){@Override public void onStop(){stopSelf();}},worker);
+            projection.registerCallback(new MediaProjection.Callback(){@Override public void onStop(){controls=false;stopSelf();}
+                @Override public void onCapturedContentResize(int width,int height){if(width!=captureWidth||height!=captureHeight)controls=false;}
+            },worker);
             android.util.DisplayMetrics dm=metrics(this);
             int width=dm.widthPixels,height=dm.heightPixels;captureWidth=width;captureHeight=height;
             float scale=Math.min(1f,640f/Math.max(width,height));int w=Math.max(1,Math.round(width*scale)),h=Math.max(1,Math.round(height*scale));
