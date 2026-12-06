@@ -109,6 +109,7 @@ class RemoteDialog(QDialog):
             b=QPushButton(label);b.setAutoDefault(False);b.setDefault(False);b.clicked.connect(fn);layout.addWidget(b);self.buttons.append(b)
         self.code.returnPressed.connect(self.pair)
         self.timer=QTimer(self);self.timer.setTimerType(Qt.TimerType.CoarseTimer);self.timer.timeout.connect(self.auto_refresh);self.timer.start(15000)
+        QTimer.singleShot(0,self.auto_refresh)
     def run(self,fn,operation="refresh"):
         if self.busy:return
         self.busy=True;self.operation=operation
@@ -129,6 +130,9 @@ class RemoteDialog(QDialog):
         self.busy=False;self.output.setPlainText(s)
         self.state_label.setText("Request failed - see details above." if s.startswith("Error:") else s.splitlines()[0])
         print("[Remote Phone] "+s.splitlines()[0],flush=True)
+        if self.parent() is not None and hasattr(self.parent(),"remote_button"):
+            label="REMOTE PHONE · ONLINE" if s.startswith("PAIRED / ONLINE") else "REMOTE PHONE · OFFLINE" if s.startswith("PAIRED / OFFLINE") else "REMOTE PHONE · CHECK" if s.startswith("Error:") else "REMOTE PHONE"
+            self.parent().remote_button.setText(label)
         for b in self.buttons:b.setEnabled(True)
         if self.operation=="pair":
             self.auto_enabled=not s.startswith("Error:")
@@ -144,7 +148,10 @@ class RemoteDialog(QDialog):
         self.auto_enabled=False
         self.run(lambda b:b.pair(code),"pair")
     def auto_refresh(self):
-        if self.isVisible() and self.auto_enabled and not self.code.text().strip() and self.bridge is not None and self.bridge.profile.get("code"):
+        if self.busy or not self.auto_enabled or self.code.text().strip():return
+        if self.bridge is None:
+            if PROFILE.exists():self.refresh()
+        elif self.bridge.profile.get("code"):
             self.refresh()
     def refresh(self):
         self.auto_enabled=True
@@ -158,7 +165,7 @@ class RemoteNova(main.NovaWindow):
         super().__init__(orchestrator)
         self.remote_phone=RemoteDialog(self)
         bar=QToolBar("Remote Phone",self);self.addToolBar(bar)
-        b=QPushButton("REMOTE PHONE");b.clicked.connect(self.open_remote_phone);bar.addWidget(b)
+        self.remote_button=QPushButton("REMOTE PHONE");self.remote_button.clicked.connect(self.open_remote_phone);bar.addWidget(self.remote_button)
     def open_remote_phone(self):
         self.remote_phone.show()
         self.remote_phone.raise_()
