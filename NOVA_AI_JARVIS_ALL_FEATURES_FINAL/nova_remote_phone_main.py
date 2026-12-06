@@ -21,7 +21,12 @@ def http(url, method="GET", payload=None, form=False):
             if len(raw)>262144:raise RuntimeError("Response too large")
             return json.loads(raw)
     except HTTPError as e:
-        raise RuntimeError(f"Firebase rejected the request ({e.code}). Check pairing, authentication and rules.") from None
+        try:
+            detail=json.loads(e.read(8192)).get("error","")
+            if isinstance(detail,dict):detail=detail.get("message","")
+            detail=str(detail)[:180]
+        except Exception:detail=""
+        raise RuntimeError(f"Firebase HTTP {e.code}: {detail or 'Request rejected'}. Check authentication, invitation expiry and deployed rules.") from None
 
 class Bridge:
     def __init__(self):
@@ -54,7 +59,15 @@ class Bridge:
         return http(DB+"/novaPairV1/"+code+suffix+".json?"+urlencode({"auth":self.token}),method,payload)
     def pair(self,code):
         self.auth()
-        self.db(code,"/peer","PUT",self.profile["uid"])
+        try:
+            self.db(code,"/peer","PUT",self.profile["uid"])
+        except RuntimeError as original:
+            # A previous request might have been accepted before local saving.
+            try:
+                existing=self.db(code)
+                if not existing or existing.get("peer")!=self.profile["uid"]:raise original
+            except Exception:
+                raise original from None
         self.profile["code"]=code;self.save()
         return "Connection requested.\nLaptop identity: "+self.profile["uid"]+"\nCompare this on the phone and approve, then start sharing."
     def status(self):
@@ -83,27 +96,41 @@ class RemoteDialog(QDialog):
         self.code=QLineEdit();self.code.setPlaceholderText("32-character invitation from Android app");layout.addWidget(self.code)
         self.output=QPlainTextEdit();self.output.setReadOnly(True);layout.addWidget(self.output)
         self.bridge=None;self.busy=False;self.bus=Bus(self);self.bus.result.connect(self.done)
+        self.buttons=[];self.operation="";self.auto_enabled=True
         for label,fn in [("Request connection",self.pair),("Reconnect / refresh status",self.refresh),("Forget local pairing",self.forget)]:
-            b=QPushButton(label);b.clicked.connect(fn);layout.addWidget(b)
-        self.timer=QTimer(self);self.timer.timeout.connect(self.refresh);self.timer.start(15000)
+            b=QPushButton(label);b.clicked.connect(fn);layout.addWidget(b);self.buttons.append(b)
+        self.timer=QTimer(self);self.timer.timeout.connect(self.auto_refresh);self.timer.start(15000)
         self.refresh()
-    def run(self,fn):
+    def run(self,fn,operation="refresh"):
         if self.busy:return
-        self.busy=True
+        self.busy=True;self.operation=operation
+        for b in self.buttons:b.setEnabled(False)
+        if operation=="pair":self.output.setPlainText("Sending connection request to Firebase...")
         def work():
             try:
                 if self.bridge is None:self.bridge=Bridge()
                 answer=fn(self.bridge)
-            except Exception as e:answer=str(e)
+            except Exception as e:answer="Error: "+str(e)
             self.bus.result.emit(answer)
         threading.Thread(target=work,daemon=True).start()
     def done(self,s):
         self.busy=False;self.output.setPlainText(s)
+        for b in self.buttons:b.setEnabled(True)
+        if self.operation=="pair":
+            self.auto_enabled=not s.startswith("Error:")
+            if self.auto_enabled:self.code.clear()
+        self.operation=""
     def pair(self):
         code=self.code.text().strip().lower()
         if not re.fullmatch(r"[a-f0-9]{32}",code):self.output.setPlainText("Enter full invitation.");return
-        self.run(lambda b:b.pair(code));self.code.clear()
+        if self.busy:return
+        self.auto_enabled=False
+        self.run(lambda b:b.pair(code),"pair")
+    def auto_refresh(self):
+        if self.auto_enabled and not self.code.text().strip() and self.bridge is not None and self.bridge.profile.get("code"):
+            self.refresh()
     def refresh(self):
+        self.auto_enabled=True
         self.run(lambda b:b.status())
     def forget(self):
         if QMessageBox.question(self,"Forget","Forget saved pairing on this laptop? Also revoke it on the phone.")==QMessageBox.StandardButton.Yes:
