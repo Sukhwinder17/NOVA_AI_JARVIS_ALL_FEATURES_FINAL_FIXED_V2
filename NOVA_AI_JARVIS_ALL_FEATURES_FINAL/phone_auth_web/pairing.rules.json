@@ -1,0 +1,30 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "novaPairV1": {
+      "$code": {
+        ".read": "auth != null && (data.child('owner').val() == auth.uid || (data.child('peer').val() == auth.uid && (data.child('approved').val() == true || data.child('expires').val() > now)))",
+        ".write": "auth != null && ((!data.exists() && newData.exists() && $code.matches(/^[a-f0-9]{32}$/) && newData.child('owner').val() == auth.uid && newData.child('expires').isNumber() && newData.child('expires').val() > now && newData.child('expires').val() <= now + 600000 && !newData.child('peer').exists() && !newData.child('approved').exists()) || (data.child('owner').val() == auth.uid && !newData.exists()))",
+        ".validate": "newData.hasChildren(['owner','expires'])",
+        "owner": {
+          ".validate": "newData.isString() && (!data.exists() || newData.val() == data.val())"
+        },
+        "expires": {
+          ".validate": "newData.isNumber() && (!data.exists() || newData.val() == data.val())"
+        },
+        "peer": {
+          ".write": "auth != null && data.parent().exists() && !data.exists() && newData.val() == auth.uid && data.parent().child('owner').val() != auth.uid && data.parent().child('expires').val() > now",
+          ".validate": "newData.isString()"
+        },
+        "approved": {
+          ".write": "auth != null && data.parent().child('owner').val() == auth.uid && data.parent().child('peer').exists() && !data.exists() && newData.val() == true && data.parent().child('expires').val() > now",
+          ".validate": "newData.isBoolean()"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}
