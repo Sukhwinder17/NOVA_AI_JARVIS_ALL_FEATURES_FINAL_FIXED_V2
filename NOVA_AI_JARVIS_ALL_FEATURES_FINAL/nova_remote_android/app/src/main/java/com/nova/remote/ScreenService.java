@@ -13,14 +13,19 @@ public class ScreenService extends Service {
     static volatile ScreenService current;
     static volatile boolean controls=false;
     MediaProjection projection;VirtualDisplay display;ImageReader reader;HandlerThread thread;Handler worker;
-    volatile String latest;volatile long frameAt;int captureWidth,captureHeight;
+    volatile String latest;volatile long frameAt;volatile String captureError="Waiting for first image";int captureWidth,captureHeight;
+    BroadcastReceiver screenState;
+    static boolean ready(){ScreenService s=current;return active()&&unlocked()&&matchingDisplay()&&s!=null&&s.latest!=null;}
+    static String diagnostic(){ScreenService s=current;if(!active()||s==null)return "Capture not running";if(!unlocked())return "Unlock phone";if(!matchingDisplay())return "Display rotated; restart capture";return s.latest==null?s.captureError:"Frame available";}
     static android.util.DisplayMetrics metrics(Context c){android.util.DisplayMetrics dm=new android.util.DisplayMetrics();c.getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealMetrics(dm);return dm;}
     static boolean unlocked(){ScreenService s=current;return s!=null&&!s.getSystemService(KeyguardManager.class).isKeyguardLocked();}
     static boolean matchingDisplay(){ScreenService s=current;if(s==null)return false;android.util.DisplayMetrics dm=metrics(s);return dm.widthPixels==s.captureWidth&&dm.heightPixels==s.captureHeight;}
     static boolean active(){ScreenService s=current;return s!=null&&MainActivity.sharingEnabled(s)&&MainActivity.notificationsAllowed(s);}
     static String frame()throws Exception{
-        ScreenService s=current;if(!active()||!unlocked()||!matchingDisplay()||s==null||s.latest==null||SystemClock.elapsedRealtime()-s.frameAt>5000)throw new Exception("Start an approved screen viewing session on the phone.");
-        return s.latest;
+        ScreenService s=current;if(!ready()||s==null)throw new Exception(diagnostic());
+        // MediaProjection may produce no new buffers for an unchanged screen.
+        // Keep the last image only within this unlocked, active capture session.
+        String image=s.latest;if(image==null)throw new Exception("Waiting for first image");return image;
     }
     @Override public int onStartCommand(Intent i,int flags,int id){
         if(i!=null&&"STOP".equals(i.getAction())){controls=false;stopSelf();return START_NOT_STICKY;}
@@ -46,14 +51,30 @@ public class ScreenService extends Service {
             reader.setOnImageAvailableListener(r->{try(Image image=r.acquireLatestImage()){
                 if(image==null||!active()||SystemClock.elapsedRealtime()-frameAt<700)return;
                 Image.Plane p=image.getPlanes()[0];int padded=p.getRowStride()/p.getPixelStride();
-                Bitmap wide=Bitmap.createBitmap(padded,h,Bitmap.Config.ARGB_8888);wide.copyPixelsFromBuffer(p.getBuffer());
-                Bitmap crop=Bitmap.createBitmap(wide,0,0,w,h);ByteArrayOutputStream out=new ByteArrayOutputStream();
-                crop.compress(Bitmap.CompressFormat.JPEG,45,out);
-                String encoded=Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP);
-                if(encoded.length()<=175000){latest=encoded;frameAt=SystemClock.elapsedRealtime();}
-                if(crop!=wide)crop.recycle();wide.recycle();
-            }catch(Exception ignored){}},worker);
+                if(!unlocked()){latest=null;return;}
+                // The final image row need not contain stride padding. Copy only actual pixels.
+                java.nio.ByteBuffer src=p.getBuffer().duplicate();
+                if(p.getPixelStride()!=4)throw new IllegalStateException("Unexpected image pixel format");
+                java.nio.ByteBuffer packed=java.nio.ByteBuffer.allocate(w*h*4);
+                for(int y=0;y<h;y++){
+                    int offset=y*p.getRowStride();
+                    if(offset+w*4>src.capacity())throw new IllegalStateException("Incomplete image row");
+                    src.limit(src.capacity());src.position(offset);src.limit(offset+w*4);packed.put(src);
+                }
+                packed.flip();
+                Bitmap crop=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+                try{
+                    crop.copyPixelsFromBuffer(packed);
+                    ByteArrayOutputStream out=new ByteArrayOutputStream();crop.compress(Bitmap.CompressFormat.JPEG,55,out);
+                    String encoded=Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP);
+                    if(encoded.length()<=175000&&active()&&unlocked()){latest=encoded;frameAt=SystemClock.elapsedRealtime();captureError="";}
+                    else captureError="Image unavailable or too large";
+                }finally{crop.recycle();}
+            }catch(Exception e){captureError="Capture error: "+e.getClass().getSimpleName();android.util.Log.w("NOVA_SCREEN",captureError,e);}},worker);
             controls=i.getBooleanExtra("controls",false);current=this;
+            screenState=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent event){if(Intent.ACTION_SCREEN_OFF.equals(event.getAction())){latest=null;captureError="Phone screen is off";}}};
+            IntentFilter filter=new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            if(Build.VERSION.SDK_INT>=33)registerReceiver(screenState,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(screenState,filter);
             display=projection.createVirtualDisplay("NOVA screen",w,h,dm.densityDpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,reader.getSurface(),null,worker);
             // The OS projection token remains valid only for this approved session.
             // Stop explicitly, on link shutdown, or on MediaProjection.Callback.onStop().
@@ -62,6 +83,7 @@ public class ScreenService extends Service {
     }
     @Override public void onDestroy(){
         controls=false;current=null;latest=null;
+        if(screenState!=null){try{unregisterReceiver(screenState);}catch(Exception ignored){}}
         if(display!=null)display.release();if(reader!=null)reader.close();if(projection!=null)projection.stop();if(thread!=null)thread.quitSafely();
         stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();
     }

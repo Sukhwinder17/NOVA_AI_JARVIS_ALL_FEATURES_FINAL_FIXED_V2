@@ -7,7 +7,7 @@ from urllib.error import HTTPError
 import win32crypt
 from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot, QTimer, Qt
 from PyQt6.QtGui import QPixmap
-from PyQt6.QtWidgets import QInputDialog, QComboBox, QHBoxLayout, QFileDialog
+from PyQt6.QtWidgets import QInputDialog, QComboBox, QHBoxLayout, QFileDialog, QSizePolicy
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QToolBar, QMessageBox, QPlainTextEdit
 import main
 
@@ -88,7 +88,7 @@ class Bridge:
         age=time.time()-s.get("seen",0)/1000
         if not s or age>95 or age< -60:
             return "PAIRED / OFFLINE\nOpen the companion and start sharing. Check both device clocks."
-        return f"PAIRED / ONLINE (recent heartbeat)\nModel: {s.get('model','Unknown')}\nBattery: {s.get('battery','Unknown')}%\nLast update: {max(0,int(age))} seconds ago\nScreen: {'ACTIVE' if s.get('screen') else 'Not active'}\nControls: {'ENABLED' if s.get('controls') else 'Off'}"
+        return f"PAIRED / ONLINE (recent heartbeat)\nModel: {s.get('model','Unknown')}\nBattery: {s.get('battery','Unknown')}%\nLast update: {max(0,int(age))} seconds ago\nScreen: {'ACTIVE' if s.get('screen') else 'Not active'}\nControls: {'ENABLED' if s.get('controls') else 'Off'}\nCapture: {s.get('capture','Waiting for frame')}"
     def command(self,action,args):
         code=self.profile.get("code","")
         if not code:raise RuntimeError("Pair your phone first.")
@@ -97,19 +97,19 @@ class Bridge:
         if time.time()-(d.get("status") or {}).get("seen",0)/1000>95:raise RuntimeError("Phone offline.")
         old=d.get("request")
         if old and old.get("expires",0)>time.time()*1000:raise RuntimeError("Previous command still pending; wait for its expiry.")
-        self.db(code,"/response","DELETE")
-        self.db(code,"/request","DELETE")
+        if d.get("response") is not None:self.db(code,"/response","DELETE")
+        if old is not None:self.db(code,"/request","DELETE")
         rid=uuid.uuid4().hex
         self.db(code,"/request","PUT",{"id":rid,"action":action,"args":json.dumps(args,ensure_ascii=False),"expires":int(time.time()*1000)+60000})
-        deadline=time.monotonic()+45
+        deadline=time.monotonic()+(12 if action=="frame" else 45)
         try:
             while time.monotonic()<deadline:
                 result=self.db(code,"/response")
                 if result and result.get("id")==rid:
                     if not result.get("ok"):raise RuntimeError(result.get("value","Phone rejected command"))
                     return result["value"]
-                time.sleep(1)
-            raise RuntimeError("No execution confirmation. Do not automatically retry SMS.")
+                time.sleep(0.5 if action=="frame" else 1)
+            raise RuntimeError("No screen frame response; check phone sharing and Firebase rules." if action=="frame" else "No execution confirmation. Do not automatically retry SMS.")
         finally:
             try:
                 self.db(code,"/response","DELETE");self.db(code,"/request","DELETE")
@@ -142,10 +142,10 @@ class Bus(QObject):
 class RemoteDialog(QDialog):
     def __init__(self,parent):
         super().__init__(parent)
-        self.setWindowTitle("NOVA / Remote Phone");self.resize(660,850)
-        layout=QVBoxLayout(self);layout.addWidget(QLabel("Internet-connected companion — remote controls and approved screen sessions"))
+        self.setWindowTitle("NOVA / Remote Phone");self.resize(1050,690)
+        outer=QHBoxLayout(self);layout=QVBoxLayout();viewer=QVBoxLayout();outer.addLayout(layout,1);outer.addLayout(viewer,2);layout.addWidget(QLabel("Remote phone connection"))
         self.code=QLineEdit();self.code.setPlaceholderText("32-character invitation from Android app");layout.addWidget(self.code)
-        self.output=QPlainTextEdit();self.output.setReadOnly(True);layout.addWidget(self.output)
+        self.output=QPlainTextEdit();self.output.setReadOnly(True);self.output.setMaximumHeight(200);layout.addWidget(self.output)
         self.output.setStyleSheet("QPlainTextEdit { background-color: #08131c; color: #e7fdff; border: 1px solid #155066; padding: 8px; font-size: 13px; selection-background-color: #155066; selection-color: white; }")
         self.output.setPlainText("Ready. Create a fresh invitation on your phone, paste it above, then request connection.")
         self.state_label=QLabel("Ready");self.state_label.setWordWrap(True);self.state_label.setStyleSheet("color: #aaf5ff; font-size: 13px;");layout.addWidget(self.state_label)
@@ -157,14 +157,15 @@ class RemoteDialog(QDialog):
         self.actions.addItems(["ring","info","network","contacts","notifications","sms","schedule","schedules","cancel","frame","tap","swipe","back","home","recents","type"])
         layout.addWidget(self.actions)
         cmd=QPushButton("Run remote feature");cmd.clicked.connect(self.remote_command);layout.addWidget(cmd);self.buttons.append(cmd)
-        self.screen=PhoneScreen("Phone screen — approve capture on Android first");self.screen.gesture.connect(lambda a:self.send_command("swipe" if "x2" in a else "tap",a));self.screen.setAlignment(Qt.AlignmentFlag.AlignCenter);layout.addWidget(self.screen)
-        self.screen.setMinimumHeight(100)
+        self.screen=PhoneScreen("Phone screen — approve capture on Android first");self.screen.gesture.connect(lambda a:self.send_command("swipe" if "x2" in a else "tap",a));self.screen.setAlignment(Qt.AlignmentFlag.AlignCenter);viewer.addWidget(self.screen,1)
+        self.screen.setMinimumSize(240,240);self.screen.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
         self.frame_image=None
-        start_screen=QPushButton("Start Screen Mirroring");start_screen.clicked.connect(self.request_screen);layout.addWidget(start_screen);self.buttons.append(start_screen)
+        start_screen=QPushButton("Start Screen Mirroring");start_screen.clicked.connect(self.request_screen);viewer.addWidget(start_screen);self.buttons.append(start_screen)
         row=QHBoxLayout()
         for name,fn in [("Refresh screen",lambda:self.send_command("frame",{})),("Save screenshot",self.save_screen),("Live preview",self.toggle_preview),("Full screen",self.toggle_fullscreen)]:
             b=QPushButton(name);b.clicked.connect(fn);row.addWidget(b);self.buttons.append(b)
-        layout.addLayout(row)
+        viewer.addLayout(row)
+        layout.addStretch(1)
         self.preview=False;self.auto_screen=True;self.next_preview=0;self.approval_until=0;self.next_status=0;self.frame_received_at=0
         self.preview_timer=QTimer(self);self.preview_timer.timeout.connect(self.preview_tick);self.preview_timer.start(1000)
         self.code.returnPressed.connect(self.pair)
@@ -255,12 +256,12 @@ class RemoteDialog(QDialog):
             pix=QPixmap()
             try:
                 if pix.loadFromData(base64.b64decode(s,validate=True)):
-                    self.frame_image=pix;self.frame_received_at=time.monotonic();self.screen.setPixmap(pix.scaled(320,560,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));s="Screen frame received"
+                    self.frame_image=pix;self.frame_received_at=time.monotonic();self.screen.setPixmap(pix.scaled(self.screen.size(),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));s="Screen frame received"
                 else:s="Error: invalid screen image"
             except Exception:s="Error: invalid screen image"
         if self.operation=="frame":self.next_preview=time.monotonic()+1.5
         if self.operation=="frame" and s.startswith("Error:"):
-            self.next_preview=time.monotonic()+3;self.next_status=0;self.screen.clear();self.screen.setText("Screen unavailable — waiting for active approved session");self.frame_image=None
+            self.next_preview=time.monotonic()+3;self.next_status=time.monotonic()+5;self.screen.clear();self.screen.setText(s);self.frame_image=None
         if self.operation=="screen_request":
             if s=="SCREEN_ACTIVE":
                 self.preview=self.isVisible();s="Screen session already active. Connecting viewer."
@@ -281,7 +282,7 @@ class RemoteDialog(QDialog):
         if self.operation=="refresh" and "Screen: Not active" in s:
             self.preview=False;self.frame_image=None;self.screen.clear()
             self.screen.setText("Waiting for phone approval..." if time.monotonic()<self.approval_until else "Click Start Screen Mirroring to request approval.")
-        self.output.setPlainText(s)
+        if self.operation!="frame" or s.startswith("Error:"):self.output.setPlainText(s)
         self.state_label.setText("Request failed - see details above." if s.startswith("Error:") else s.splitlines()[0])
         if self.operation in ("refresh","pair","forget"):print("[Remote Phone] "+s.splitlines()[0],flush=True)
         if self.operation in ("refresh","pair","forget") and self.parent() is not None and hasattr(self.parent(),"remote_button"):

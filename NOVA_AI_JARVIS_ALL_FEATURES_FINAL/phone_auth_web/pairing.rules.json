@@ -44,6 +44,12 @@
           },
           "controls": {
             ".validate": "newData.isBoolean()"
+          },
+          "frameReady": {
+            ".validate": "newData.isBoolean()"
+          },
+          "capture": {
+            ".validate": "newData.isString() && newData.val().length <= 160"
           }
         },
         "request": {
