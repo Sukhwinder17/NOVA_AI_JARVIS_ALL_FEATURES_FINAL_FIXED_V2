@@ -23,6 +23,22 @@
         },
         "$other": {
           ".validate": false
+        },
+        "status": {
+          ".write": "auth != null && data.parent().child('owner').val() == auth.uid && data.parent().child('approved').val() == true",
+          ".validate": "newData.hasChildren(['model','battery','seen']) && newData.parent().child('approved').val() == true",
+          "model": {
+            ".validate": "newData.isString() && newData.val().length <= 120"
+          },
+          "battery": {
+            ".validate": "newData.isNumber() && newData.val() >= -1 && newData.val() <= 100"
+          },
+          "seen": {
+            ".validate": "newData.isNumber() && newData.val() <= now + 5000 && newData.val() >= now - 10000"
+          },
+          "$other": {
+            ".validate": false
+          }
         }
       }
     }
