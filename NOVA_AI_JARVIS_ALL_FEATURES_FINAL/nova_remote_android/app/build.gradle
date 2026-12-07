@@ -2,6 +2,8 @@ plugins { id 'com.android.application' version '8.7.3' }
 android {
     namespace 'com.nova.remote'
     compileSdk 35
-    defaultConfig { applicationId 'com.nova.remote'; minSdk 26; targetSdk 35; versionCode 9; versionName '1.8' }
+    defaultConfig { applicationId 'com.nova.remote'; minSdk 26; targetSdk 35; versionCode 10; versionName '1.9' }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
+
+dependencies { implementation 'com.squareup.okhttp3:okhttp-tls:4.12.0' }

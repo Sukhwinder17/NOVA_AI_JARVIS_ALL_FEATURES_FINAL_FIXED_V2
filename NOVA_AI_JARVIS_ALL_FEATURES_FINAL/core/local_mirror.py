@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdi
                              QPushButton, QInputDialog, QSizePolicy)
 
 PROFILE=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"NOVA"/"local_mirror.dpapi"
-DEFAULT_HOST="192.168.223.252"
+
 
 def parse(ticket):
     prefix,address,pin,secret=ticket.strip().split("|")
@@ -68,10 +68,10 @@ class LocalDialog(QDialog):
         layout=QVBoxLayout(self)
         label=QLabel("Phone hotspot ON • Laptop connected • No internet or ADB needed");label.setWordWrap(True);layout.addWidget(label)
         self.ticket=QLineEdit();self.ticket.setPlaceholderText("Paste new pairing ticket once (stored encrypted)");self.ticket.setEchoMode(QLineEdit.EchoMode.Password);layout.addWidget(self.ticket)
-        self.address=QLabel("Preferred hotspot: "+DEFAULT_HOST+":18765");layout.addWidget(self.address)
-        self.state=QLabel("Start LOCAL hotspot mirroring in the phone app first.");self.state.setWordWrap(True);layout.addWidget(self.state)
+        self.address=QLabel("Device: not paired");layout.addWidget(self.address)
+        self.state=QLabel("Pair / connect device on the phone first.");self.state.setWordWrap(True);layout.addWidget(self.state)
         row=QHBoxLayout();layout.addLayout(row)
-        for name,fn in [("Connect",self.connect_saved),("Disconnect",self.disconnect),("Forget ticket",self.forget)]:
+        for name,fn in [("Connect",self.connect_saved),("Start screen sharing",self.request_screen),("Disconnect",self.disconnect),("Forget",self.forget)]:
             b=QPushButton(name);b.clicked.connect(fn);row.addWidget(b)
         self.screen=Viewer("Waiting for approved phone screen");self.screen.setAlignment(Qt.AlignmentFlag.AlignCenter);self.screen.setMinimumSize(220,260);self.screen.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Expanding);layout.addWidget(self.screen,1)
         row=QHBoxLayout();layout.addLayout(row)
@@ -80,6 +80,7 @@ class LocalDialog(QDialog):
             b=QPushButton(name);b.clicked.connect(lambda checked=False,a=action:self.control(a));row.addWidget(b);self.controls.append(b);b.setEnabled(False)
         self.screen.gesture.connect(self.enqueue)
         self.bus=Signals(self);self.bus.frame.connect(self.draw);self.bus.state.connect(self.show_state);self.bus.ended.connect(self.ended)
+        self.connected=False
         self.stop=threading.Event();self.thread=None;self.commands=queue.Queue(maxsize=1);self.can_control=False;self.last_frame=0
         self.watch=QTimer(self);self.watch.timeout.connect(self.check_frame);self.watch.start(500)
         if PROFILE.exists():self.state.setText("Saved local pairing available. Connect when phone sharing is active.")
@@ -94,7 +95,7 @@ class LocalDialog(QDialog):
             config=parse(ticket)
             self.address.setText("Saved hotspot: "+config[0]+":"+str(config[1]))
         except Exception as e:self.state.setText("Invalid or unavailable local ticket. Copy a new one from the phone.");return
-        self.stop.clear();self.commands=queue.Queue(maxsize=1);self.state.setText("Connecting to phone hotspot...")
+        self.connected=False;self.stop.clear();self.commands=queue.Queue(maxsize=1);self.state.setText("Connecting to phone hotspot...")
         self.thread=threading.Thread(target=self.run,args=(config,ticket),daemon=True);self.thread.start()
 
     def run(self,config,ticket):
@@ -112,18 +113,25 @@ class LocalDialog(QDialog):
                     if not json.loads(receive(s,8192)).get("ok"):raise ValueError("Pairing rejected; use the new phone ticket")
                     PROFILE.parent.mkdir(parents=True,exist_ok=True)
                     tmp=PROFILE.with_suffix(".tmp");tmp.write_bytes(win32crypt.CryptProtectData(ticket.encode(),"NOVA local",None,None,None,0));tmp.replace(PROFILE)
-                    stage="Screen stream";self.bus.state.emit("Local TLS connection established.")
+                    stage="Device connection";self.bus.state.emit("Device connected securely.")
+                    screen=False;next_status=0
                     while not self.stop.is_set():
                         try:action,args=self.commands.get_nowait()
-                        except queue.Empty:action,args="frame",{}
+                        except queue.Empty:
+                            action,args=("status",{}) if time.monotonic()>=next_status or not screen else ("frame",{})
                         send(s,{"action":action,"args":args})
                         reply=json.loads(receive(s,8192))
-                        if reply.get("frame"):
+                        if action=="status" and reply.get("ok"):
+                            screen=bool(reply.get("screen"));next_status=time.monotonic()+1.0
+                            if not screen:self.bus.state.emit("Device connected • "+str(reply.get("model","Android"))+" • screen sharing off")
+                        elif action=="request_screen" and reply.get("ok"):
+                            self.bus.state.emit(str(reply.get("message","Approve screen on phone")))
+                        elif reply.get("frame"):
                             frame=receive(s,400000)
                             if not self.stop.is_set():self.bus.frame.emit(frame,bool(reply.get("controls")))
                         elif not reply.get("ok"):
                             self.bus.state.emit(str(reply.get("error","Phone rejected request")))
-                        self.stop.wait(0.12 if action=="frame" else 0.01)
+                        self.stop.wait(0.12 if screen else 0.5)
         except Exception as e:
             if not self.stop.is_set():self.bus.state.emit(stage+" failed: "+str(e))
         finally:self.bus.ended.emit()
@@ -133,6 +141,8 @@ class LocalDialog(QDialog):
             self.clear_frame();self.last_frame=0
     def show_state(self,s):
         self.state.setText(s)
+        if s.startswith("Device connected"):self.connected=True
+        if "screen sharing off" in s:self.clear_frame()
         if "Unlock" in s or "rotated" in s or "Capture" in s or "screen is off" in s:
             self.clear_frame()
 
@@ -149,6 +159,11 @@ class LocalDialog(QDialog):
         if not self.can_control or self.stop.is_set() or time.monotonic()-self.last_frame>2:return
         try:self.commands.put_nowait((action,args))
         except queue.Full:pass
+    def request_screen(self):
+        if not self.connected or self.thread is None:
+            self.state.setText("Connect your device first.");return
+        try:self.commands.put_nowait(("request_screen",{}))
+        except queue.Full:pass
     def control(self,action):
         args={}
         if action=="type":
@@ -160,9 +175,9 @@ class LocalDialog(QDialog):
         self.can_control=False;self.screen.clear();self.screen.setText("Waiting for approved phone screen")
         for b in self.controls:b.setEnabled(False)
     def disconnect(self):
-        self.stop.set();self.clear_frame()
+        self.connected=False;self.stop.set();self.clear_frame()
     def ended(self):
-        self.thread=None;self.clear_frame()
+        self.connected=False;self.thread=None;self.clear_frame()
     def forget(self):
         self.disconnect()
         if self.thread is not None:
