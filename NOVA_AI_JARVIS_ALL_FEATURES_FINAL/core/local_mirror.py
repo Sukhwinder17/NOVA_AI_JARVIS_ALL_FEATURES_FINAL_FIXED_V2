@@ -41,10 +41,34 @@ def send(s,obj):
 class Signals(QObject):
     frame=pyqtSignal(bytes,bool)
     state=pyqtSignal(str)
-    ended=pyqtSignal()
+    ended=pyqtSignal(bool)
 
 class Viewer(QLabel):
     gesture=pyqtSignal(str,dict)
+    def __init__(self,*args):
+        super().__init__(*args)
+        self.scroll_x=0.0;self.scroll_y=0.0;self.last_scroll=0.0
+    def wheelEvent(self,event):
+        if self.point(event) is None:
+            event.ignore();return
+        pixel=event.pixelDelta();angle=event.angleDelta()
+        dx=pixel.x()/24 if not pixel.isNull() else angle.x()/120
+        dy=pixel.y()/24 if not pixel.isNull() else angle.y()/120
+        if event.phase()==Qt.ScrollPhase.ScrollBegin:self.scroll_x=self.scroll_y=0.0
+        self.scroll_x=max(-4.0,min(4.0,self.scroll_x+dx))
+        self.scroll_y=max(-4.0,min(4.0,self.scroll_y+dy))
+        now=time.monotonic()
+        if now-self.last_scroll>=0.43 and max(abs(self.scroll_x),abs(self.scroll_y))>=0.5:
+            horizontal=abs(self.scroll_x)>abs(self.scroll_y)
+            delta=self.scroll_x if horizontal else self.scroll_y
+            span=min(0.68,max(0.20,abs(delta)*0.30))
+            shift=span/2 if delta>0 else -span/2
+            args={"x":0.5-shift if horizontal else 0.5,"y":0.5 if horizontal else 0.5-shift,
+                  "x2":0.5+shift if horizontal else 0.5,"y2":0.5 if horizontal else 0.5+shift}
+            self.scroll_x=self.scroll_y=0.0;self.last_scroll=now
+            self.gesture.emit("swipe",args)
+        if event.phase()==Qt.ScrollPhase.ScrollEnd:self.scroll_x=self.scroll_y=0.0
+        event.accept()
     def point(self,event):
         p=self.pixmap()
         if p is None or p.isNull():return None
@@ -78,13 +102,25 @@ class LocalDialog(QDialog):
         self.controls=[]
         for name,action in [("Back","back"),("Home","home"),("Recents","recents"),("Type","type")]:
             b=QPushButton(name);b.clicked.connect(lambda checked=False,a=action:self.control(a));row.addWidget(b);self.controls.append(b);b.setEnabled(False)
+        hint=QLabel("Click to tap • Drag or two-finger touchpad scroll to swipe")
+        hint.setWordWrap(True);layout.addWidget(hint)
         self.screen.gesture.connect(self.enqueue)
         self.bus=Signals(self);self.bus.frame.connect(self.draw);self.bus.state.connect(self.show_state);self.bus.ended.connect(self.ended)
         self.connected=False
+        self.auto_request=threading.Event();self.retry_count=0
+        self.retry_timer=QTimer(self);self.retry_timer.setSingleShot(True);self.retry_timer.timeout.connect(self.retry_connection)
         self.stop=threading.Event();self.thread=None;self.commands=queue.Queue(maxsize=1);self.can_control=False;self.last_frame=0
         self.watch=QTimer(self);self.watch.timeout.connect(self.check_frame);self.watch.start(500)
         if PROFILE.exists():self.state.setText("Saved local pairing available. Connect when phone sharing is active.")
 
+    def open_saved(self):
+        self.retry_timer.stop();self.retry_count=0
+        self.auto_request.set()
+        self.show();self.raise_();self.activateWindow()
+        self.connect_saved()
+    def retry_connection(self):
+        if self.isVisible() and not self.stop.is_set() and self.thread is None and PROFILE.exists():
+            self.connect_saved()
     def connect_saved(self):
         if self.thread is not None:return
         try:
@@ -95,12 +131,12 @@ class LocalDialog(QDialog):
             config=parse(ticket)
             self.address.setText("Saved hotspot: "+config[0]+":"+str(config[1]))
         except Exception as e:self.state.setText("Invalid or unavailable local ticket. Copy a new one from the phone.");return
-        self.connected=False;self.stop.clear();self.commands=queue.Queue(maxsize=1);self.state.setText("Connecting to phone hotspot...")
+        self.retry_timer.stop();self.connected=False;self.stop.clear();self.commands=queue.Queue(maxsize=1);self.state.setText("Connecting to phone hotspot...")
         self.thread=threading.Thread(target=self.run,args=(config,ticket),daemon=True);self.thread.start()
 
     def run(self,config,ticket):
         host,port,pin,secret=config
-        stage="TCP connection"
+        stage="TCP connection";retry=False
         try:
             ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT);ctx.check_hostname=False;ctx.verify_mode=ssl.CERT_NONE;ctx.minimum_version=ssl.TLSVersion.TLSv1_2;ctx.maximum_version=ssl.TLSVersion.TLSv1_2
             with socket.create_connection((host,port),timeout=6) as raw:
@@ -114,7 +150,7 @@ class LocalDialog(QDialog):
                     PROFILE.parent.mkdir(parents=True,exist_ok=True)
                     tmp=PROFILE.with_suffix(".tmp");tmp.write_bytes(win32crypt.CryptProtectData(ticket.encode(),"NOVA local",None,None,None,0));tmp.replace(PROFILE)
                     stage="Device connection";self.bus.state.emit("Device connected securely.")
-                    screen=False;next_status=0
+                    screen=False;next_status=0;approval_until=0
                     while not self.stop.is_set():
                         try:action,args=self.commands.get_nowait()
                         except queue.Empty:
@@ -123,8 +159,18 @@ class LocalDialog(QDialog):
                         reply=json.loads(receive(s,8192))
                         if action=="status" and reply.get("ok"):
                             screen=bool(reply.get("screen"));next_status=time.monotonic()+1.0
-                            if not screen:self.bus.state.emit("Device connected • "+str(reply.get("model","Android"))+" • screen sharing off")
+                            if self.auto_request.is_set():
+                                self.auto_request.clear()
+                                if not screen and not self.stop.is_set():
+                                    send(s,{"action":"request_screen","args":{}})
+                                    requested=json.loads(receive(s,8192))
+                                    if requested.get("ok"):
+                                        approval_until=time.monotonic()+120
+                                        self.bus.state.emit("Device connected • approve the NOVA screen notification on phone")
+                            if screen:approval_until=0
+                            elif time.monotonic()>=approval_until:self.bus.state.emit("Device connected • "+str(reply.get("model","Android"))+" • screen sharing off")
                         elif action=="request_screen" and reply.get("ok"):
+                            approval_until=time.monotonic()+120
                             self.bus.state.emit(str(reply.get("message","Approve screen on phone")))
                         elif reply.get("frame"):
                             frame=receive(s,400000)
@@ -133,15 +179,17 @@ class LocalDialog(QDialog):
                             self.bus.state.emit(str(reply.get("error","Phone rejected request")))
                         self.stop.wait(0.12 if screen else 0.5)
         except Exception as e:
+            retry=isinstance(e,(OSError,ConnectionError)) and not isinstance(e,ssl.SSLCertVerificationError) and stage!="Pairing authentication"
             if not self.stop.is_set():self.bus.state.emit(stage+" failed: "+str(e))
-        finally:self.bus.ended.emit()
+        finally:self.bus.ended.emit(retry)
 
     def check_frame(self):
         if self.last_frame and time.monotonic()-self.last_frame>2:
             self.clear_frame();self.last_frame=0
     def show_state(self,s):
         self.state.setText(s)
-        if s.startswith("Device connected"):self.connected=True
+        if s.startswith("Device connected"):
+            self.connected=True;self.retry_count=0
         if "screen sharing off" in s:self.clear_frame()
         if "Unlock" in s or "rotated" in s or "Capture" in s or "screen is off" in s:
             self.clear_frame()
@@ -162,6 +210,7 @@ class LocalDialog(QDialog):
     def request_screen(self):
         if not self.connected or self.thread is None:
             self.state.setText("Connect your device first.");return
+        self.auto_request.clear()
         try:self.commands.put_nowait(("request_screen",{}))
         except queue.Full:pass
     def control(self,action):
@@ -175,9 +224,11 @@ class LocalDialog(QDialog):
         self.can_control=False;self.screen.clear();self.screen.setText("Waiting for approved phone screen")
         for b in self.controls:b.setEnabled(False)
     def disconnect(self):
-        self.connected=False;self.stop.set();self.clear_frame()
-    def ended(self):
+        self.retry_timer.stop();self.auto_request.clear();self.connected=False;self.stop.set();self.clear_frame()
+    def ended(self,retry):
         self.connected=False;self.thread=None;self.clear_frame()
+        if retry and not self.stop.is_set() and self.isVisible() and PROFILE.exists() and self.retry_count<3:
+            self.retry_count+=1;self.retry_timer.start(3000*self.retry_count)
     def forget(self):
         self.disconnect()
         if self.thread is not None:

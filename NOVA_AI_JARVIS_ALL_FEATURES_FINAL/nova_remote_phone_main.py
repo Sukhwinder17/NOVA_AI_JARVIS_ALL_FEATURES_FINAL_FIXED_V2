@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QInputDialog, QComboBox, QHBoxLayout, QFileDialog, Q
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QToolBar, QMessageBox, QPlainTextEdit
 import main
 from core.scrcpy_viewer import ScrcpyDialog
-from core.local_mirror import LocalDialog
+from core.local_mirror import LocalDialog, PROFILE as LOCAL_PAIRING_PROFILE
 
 HOST="https://nova-phone-connect.web.app/__/firebase/init.json"
 DB="https://nova-phone-connect-default-rtdb.asia-southeast1.firebasedatabase.app"
@@ -333,9 +333,9 @@ class RemoteNova(main.NovaWindow):
         self.local_mirror=LocalDialog(self)
         bar=QToolBar("Phone",self);self.addToolBar(bar)
         button=QPushButton("CONNECT PHONE");button.clicked.connect(self.open_local_mirror);bar.addWidget(button)
+        if LOCAL_PAIRING_PROFILE.exists():QTimer.singleShot(600,self.open_local_mirror)
     def open_local_mirror(self):
-        self.local_mirror.show();self.local_mirror.raise_();self.local_mirror.activateWindow()
-        self.local_mirror.connect_saved()
+        self.local_mirror.open_saved()
 if __name__=="__main__":
     main.NovaWindow=RemoteNova
     raise SystemExit(main.main())
