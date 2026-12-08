@@ -107,7 +107,7 @@ class LocalDialog(QDialog):
         self.screen.gesture.connect(self.enqueue)
         self.bus=Signals(self);self.bus.frame.connect(self.draw);self.bus.state.connect(self.show_state);self.bus.ended.connect(self.ended)
         self.connected=False
-        self.auto_request=threading.Event();self.retry_count=0
+        self.retry_count=0;self.reopen_pending=False
         self.retry_timer=QTimer(self);self.retry_timer.setSingleShot(True);self.retry_timer.timeout.connect(self.retry_connection)
         self.stop=threading.Event();self.thread=None;self.commands=queue.Queue(maxsize=1);self.can_control=False;self.last_frame=0
         self.watch=QTimer(self);self.watch.timeout.connect(self.check_frame);self.watch.start(500)
@@ -115,14 +115,19 @@ class LocalDialog(QDialog):
 
     def open_saved(self):
         self.retry_timer.stop();self.retry_count=0
-        self.auto_request.set()
         self.show();self.raise_();self.activateWindow()
+        # Reattach only. A fresh MediaProjection session requires explicit approval.
+        if self.thread is not None and self.stop.is_set():
+            self.reopen_pending=True;self.state.setText("Reopening saved viewer...");return
         self.connect_saved()
     def retry_connection(self):
         if self.isVisible() and not self.stop.is_set() and self.thread is None and PROFILE.exists():
             self.connect_saved()
     def connect_saved(self):
-        if self.thread is not None:return
+        if self.thread is not None:
+            if self.stop.is_set():self.reopen_pending=True
+            return
+        self.reopen_pending=False
         try:
             ticket=self.ticket.text().strip()
             if not ticket:
@@ -159,16 +164,8 @@ class LocalDialog(QDialog):
                         reply=json.loads(receive(s,8192))
                         if action=="status" and reply.get("ok"):
                             screen=bool(reply.get("screen"));next_status=time.monotonic()+1.0
-                            if self.auto_request.is_set():
-                                self.auto_request.clear()
-                                if not screen and not self.stop.is_set():
-                                    send(s,{"action":"request_screen","args":{}})
-                                    requested=json.loads(receive(s,8192))
-                                    if requested.get("ok"):
-                                        approval_until=time.monotonic()+120
-                                        self.bus.state.emit("Device connected • approve the NOVA screen notification on phone")
                             if screen:approval_until=0
-                            elif time.monotonic()>=approval_until:self.bus.state.emit("Device connected • "+str(reply.get("model","Android"))+" • screen sharing off")
+                            elif time.monotonic()>=approval_until:self.bus.state.emit("Device connected • "+str(reply.get("model","Android"))+" • screen sharing off — Start screen sharing if needed")
                         elif action=="request_screen" and reply.get("ok"):
                             approval_until=time.monotonic()+120
                             self.bus.state.emit(str(reply.get("message","Approve screen on phone")))
@@ -210,7 +207,6 @@ class LocalDialog(QDialog):
     def request_screen(self):
         if not self.connected or self.thread is None:
             self.state.setText("Connect your device first.");return
-        self.auto_request.clear()
         try:self.commands.put_nowait(("request_screen",{}))
         except queue.Full:pass
     def control(self,action):
@@ -224,9 +220,11 @@ class LocalDialog(QDialog):
         self.can_control=False;self.screen.clear();self.screen.setText("Waiting for approved phone screen")
         for b in self.controls:b.setEnabled(False)
     def disconnect(self):
-        self.retry_timer.stop();self.auto_request.clear();self.connected=False;self.stop.set();self.clear_frame()
+        self.retry_timer.stop();self.reopen_pending=False;self.connected=False;self.stop.set();self.clear_frame()
     def ended(self,retry):
         self.connected=False;self.thread=None;self.clear_frame()
+        if self.reopen_pending and self.isVisible():
+            self.reopen_pending=False;QTimer.singleShot(0,self.connect_saved);return
         if retry and not self.stop.is_set() and self.isVisible() and PROFILE.exists() and self.retry_count<3:
             self.retry_count+=1;self.retry_timer.start(3000*self.retry_count)
     def forget(self):
@@ -235,4 +233,5 @@ class LocalDialog(QDialog):
             self.state.setText("Disconnecting; click Forget again when disconnected.");return
         PROFILE.unlink(missing_ok=True);self.ticket.clear();self.state.setText("Local ticket forgotten. Revoke on phone to invalidate it.")
     def closeEvent(self,event):
+        # Disconnect the viewer only; never stop the phone capture session.
         self.disconnect();super().closeEvent(event)
