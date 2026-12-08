@@ -64,7 +64,7 @@ class ScrcpyDialog(QDialog):
         self.setWindowTitle("NOVA | Fast Android Mirror")
         self.resize(700, 650)
         layout = QVBoxLayout(self)
-        title = QLabel("High-speed screen mirroring — scrcpy")
+        title = QLabel("Live Android display — authorized scrcpy connection")
         layout.addWidget(title)
         desc = QLabel("Use an Android device you own and have authorized for USB or wireless debugging. "
                       "NOVA hotspot pairing does not authorize ADB. On wireless, use a trusted network.")
@@ -121,6 +121,11 @@ class ScrcpyDialog(QDialog):
                        "Airplane mode works over USB, or Wi-Fi if you turn it back on. "
                        "The NOVA hotspot viewer is separately paired and does not require ADB.")
         guide.setWordWrap(True);layout.addWidget(guide)
+        display_help = QLabel("In the separate live display window, use the mouse for normal touch interaction. "
+                              "Right-click when the phone display is off to wake it. "
+                              "Protected Android screens may remain hidden; unlock on the phone if required. "
+                              "This mode does not change or bypass Android authentication.")
+        display_help.setWordWrap(True);layout.addWidget(display_help)
         self.quality = QComboBox()
         self.quality.addItem("Balanced • up to 60 FPS / 4 Mbps", ("1280", "60", "4M"))
         self.quality.addItem("Slow network • up to 30 FPS / 2 Mbps", ("800", "30", "2M"))
@@ -336,7 +341,7 @@ class ScrcpyDialog(QDialog):
         if value:
             self.log.appendPlainText(value)
             if "Texture:" in value or "Renderer:" in value:
-                self.state.setText("Screen viewer running. Use the scrcpy window to control your phone.")
+                self.state.setText("Live display running in a separate scrcpy window. Android protected screens may be unavailable.")
 
     def player_done(self, code, _):
         self.player_log()

@@ -338,8 +338,9 @@ class RemoteNova(main.NovaWindow):
         advanced=QPushButton("ADB / FAST MIRROR");advanced.clicked.connect(self.open_fast_mirror);bar.addWidget(advanced)
         if LOCAL_PAIRING_PROFILE.exists():QTimer.singleShot(600,self.open_local_mirror)
     def open_fast_mirror(self):
+        if self.local_mirror.isVisible():self.local_mirror.close()
         self.fast_mirror.show();self.fast_mirror.raise_();self.fast_mirror.activateWindow()
-        self.fast_mirror.refresh_devices()
+        self.fast_mirror.one_click()
     def open_local_mirror(self):
         self.local_mirror.open_saved()
 if __name__=="__main__":
