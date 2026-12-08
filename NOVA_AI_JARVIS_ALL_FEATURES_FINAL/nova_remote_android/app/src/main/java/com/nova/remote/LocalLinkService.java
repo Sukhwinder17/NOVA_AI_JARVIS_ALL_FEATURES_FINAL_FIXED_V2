@@ -34,13 +34,15 @@ public class LocalLinkService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int id){
         if(intent!=null&&"STOP".equals(intent.getAction())){MainActivity.prefs(this).edit().putBoolean("local_link_enabled",false).commit();stopSelf();return START_NOT_STICKY;}
         if(!MainActivity.prefs(this).getBoolean("local_link_enabled",false)||!MainActivity.notificationsAllowed(this)){stopSelf();return START_NOT_STICKY;}
-        if(server!=null)return START_STICKY;
         String addr=MainActivity.prefs(this).getString(LocalMirror.ADDRESS,""),secret=MainActivity.prefs(this).getString(LocalMirror.SECRET,"");
         if(addr.isEmpty()||!secret.matches("[a-f0-9]{32}")){stopSelf();return START_NOT_STICKY;}
         NotificationManager nm=getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL,"NOVA local connection",NotificationManager.IMPORTANCE_LOW));
         if(nm.getNotificationChannel(CHANNEL).getImportance()==NotificationManager.IMPORTANCE_NONE){stopSelf();return START_NOT_STICKY;}
         startForeground(NOTICE,notice(false));current=this;
+        if(server!=null&&!server.closed&&addr.equals(server.address)&&secret.equals(server.secret))return START_STICKY;
+        if(server!=null)server.close();
+        localStatus="Starting local server at "+addr+":"+LocalMirror.PORT;
         server=new LocalMirror(this,addr,secret);server.start();return START_STICKY;
     }
     @Override public void onDestroy(){

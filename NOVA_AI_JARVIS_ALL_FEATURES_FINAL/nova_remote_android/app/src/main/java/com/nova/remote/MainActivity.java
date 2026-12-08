@@ -333,12 +333,10 @@ public class MainActivity extends Activity {
             localTicket=LocalMirror.ticket(this,address);
             runOnUiThread(()->{
                 if(isFinishing()||isDestroyed())return;
-                if(LocalLinkService.current==null){
-                    stopSharing(this);
-                    prefs(this).edit().putBoolean("local_link_enabled",true).commit();
-                    try{startForegroundService(new Intent(this,LocalLinkService.class));}
-                    catch(RuntimeException e){text.setText("Unable to start local connection: "+e.getClass().getSimpleName());return;}
-                }
+                if(LocalLinkService.current==null)stopSharing(this);
+                prefs(this).edit().putBoolean("local_link_enabled",true).commit();
+                try{startForegroundService(new Intent(this,LocalLinkService.class));}
+                catch(RuntimeException e){text.setText("Unable to start local connection: "+e.getClass().getSimpleName());return;}
                 new AlertDialog.Builder(this).setTitle("Private pairing ticket")
                     .setMessage(localTicket+"\n\nEnter this once in NOVA on your laptop. Screen sharing is separate.")
                     .setPositiveButton("Done",null).setNeutralButton("Copy",(d,w)->copyLocalTicket()).show();
@@ -385,8 +383,13 @@ public class MainActivity extends Activity {
         }).show());
         localStatus();
         if(LocalLinkService.CAPTURE_ACTION.equals(getIntent().getAction())){getIntent().setAction(null);localCapture();}
-        else if(prefs(this).getBoolean("local_link_enabled",false)&&notificationsAllowed(this)&&LocalLinkService.current==null){
-            try{startForegroundService(new Intent(this,LocalLinkService.class));}catch(RuntimeException ignored){}
+        else if(prefs(this).getBoolean("local_link_enabled",false)&&notificationsAllowed(this)){
+            try{
+                String addr=prefs(this).getString(LocalMirror.ADDRESS,"");
+                if(java.util.Arrays.asList(LocalMirror.addresses()).contains(addr))
+                    startForegroundService(new Intent(this,LocalLinkService.class));
+                else text.setText("Hotspot IP changed. Tap Pair / connect device and select the current IP. Your pairing remains saved.");
+            }catch(Exception e){text.setText("Connection recovery: "+e.getClass().getSimpleName());}
         }
     }
         public static class LinkService extends Service {
