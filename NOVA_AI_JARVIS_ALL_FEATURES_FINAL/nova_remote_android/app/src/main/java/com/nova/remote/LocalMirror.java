@@ -112,17 +112,19 @@ final class LocalMirror implements AutoCloseable {
             JSONObject req=read(in);String action=req.optString("action");
             if(!allowed())return;
             if("status".equals(action)){
-                json(out,new JSONObject().put("ok",true).put("model",android.os.Build.MODEL).put("screen",ScreenService.localActive()).put("ready",ScreenService.localActive()&&ScreenService.ready()));
+                json(out,new JSONObject().put("ok",true).put("model",android.os.Build.MODEL).put("deviceState",ScreenService.deviceState(owner)).put("screen",ScreenService.localActive()).put("ready",ScreenService.localActive()&&ScreenService.ready()));
             }else if("request_screen".equals(action)){
+                if(!"unlocked".equals(ScreenService.deviceState(owner))){json(out,new JSONObject().put("ok",false).put("error","Unlock phone first"));continue;}
                 if(!ScreenService.localActive())owner.requestCapture();
                 json(out,new JSONObject().put("ok",true).put("message",ScreenService.localActive()?"Screen already active":"Approve screen sharing on your phone"));
             }else if("frame".equals(action)){
                 try{
                     if(!ScreenService.localActive()||!ScreenService.unlocked()||!ScreenService.matchingDisplay())throw new IOException(ScreenService.diagnostic());
                     byte[] frame=Base64.decode(ScreenService.frame(),Base64.DEFAULT);
-                    if(!allowed()||!ScreenService.localActive()||!ScreenService.unlocked())return;
+                    if(!allowed())return;
+                    if(!ScreenService.localActive()||!ScreenService.unlocked()){json(out,new JSONObject().put("ok",false).put("error","Unlock phone or resume screen sharing"));continue;}
                     json(out,new JSONObject().put("ok",true).put("frame",true).put("controls",ScreenService.controls&&RemoteInput.current!=null));send(out,frame);
-                }catch(Exception e){json(out,new JSONObject().put("ok",false).put("error",ScreenService.diagnostic()));}
+                }catch(Exception e){json(out,new JSONObject().put("ok",false).put("deviceState",ScreenService.deviceState(owner)).put("error",ScreenService.diagnostic()));}
             }else if(Arrays.asList("tap","swipe","home","back","recents","type").contains(action)){
                 try{
                     JSONObject args=req.optJSONObject("args");if(args==null)args=new JSONObject();

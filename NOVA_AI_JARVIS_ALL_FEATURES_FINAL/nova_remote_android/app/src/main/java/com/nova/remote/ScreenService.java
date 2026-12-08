@@ -20,9 +20,14 @@ public class ScreenService extends Service {
 
     static boolean localActive(){ScreenService s=current;return s!=null&&s.localMode;}
     static boolean ready(){ScreenService s=current;return active()&&unlocked()&&matchingDisplay()&&s!=null&&s.latest!=null;}
-    static String diagnostic(){ScreenService s=current;if(!active()||s==null)return "Capture not running";if(!unlocked())return "Unlock phone";if(!matchingDisplay())return "Display rotated; restart capture";return s.latest==null?s.captureError:"Frame available";}
+    static String diagnostic(){ScreenService s=current;if(!active()||s==null)return "Capture not running";if(!unlocked())return "screen_off".equals(deviceState(s))?"Phone screen is off":"Unlock phone";if(!matchingDisplay())return "Display rotated; restart capture";return s.latest==null?s.captureError:"Frame available";}
     static android.util.DisplayMetrics metrics(Context c){android.util.DisplayMetrics dm=new android.util.DisplayMetrics();c.getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealMetrics(dm);return dm;}
-    static boolean unlocked(){ScreenService s=current;return s!=null&&!s.getSystemService(KeyguardManager.class).isKeyguardLocked();}
+    static String deviceState(Context c){
+        if(!c.getSystemService(PowerManager.class).isInteractive())return "screen_off";
+        if(c.getSystemService(KeyguardManager.class).isKeyguardLocked())return "locked";
+        return "unlocked";
+    }
+    static boolean unlocked(){ScreenService s=current;return s!=null&&"unlocked".equals(deviceState(s));}
     static boolean matchingDisplay(){ScreenService s=current;if(s==null)return false;android.util.DisplayMetrics dm=metrics(s);return dm.widthPixels==s.captureWidth&&dm.heightPixels==s.captureHeight;}
     static boolean active(){ScreenService s=current;return s!=null&&(s.localMode?LocalLinkService.current!=null&&LocalLinkService.notificationsVisible(s)&&MainActivity.prefs(s).getBoolean("local_link_enabled",false):MainActivity.sharingEnabled(s))&&MainActivity.notificationsAllowed(s);}
     static String frame()throws Exception{

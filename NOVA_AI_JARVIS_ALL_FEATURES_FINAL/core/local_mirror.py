@@ -97,7 +97,7 @@ class LocalDialog(QDialog):
         row=QHBoxLayout();layout.addLayout(row)
         for name,fn in [("Connect",self.connect_saved),("Start screen sharing",self.request_screen),("Disconnect",self.disconnect),("Forget",self.forget)]:
             b=QPushButton(name);b.clicked.connect(fn);row.addWidget(b)
-        self.screen=Viewer("Waiting for approved phone screen");self.screen.setAlignment(Qt.AlignmentFlag.AlignCenter);self.screen.setMinimumSize(220,260);self.screen.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Expanding);layout.addWidget(self.screen,1)
+        self.screen=Viewer("Waiting for approved phone screen");self.screen.setStyleSheet("QLabel { background: #000; color: #ddd; border-radius: 8px; }");self.screen.setWordWrap(True);self.screen.setAlignment(Qt.AlignmentFlag.AlignCenter);self.screen.setMinimumSize(220,260);self.screen.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Expanding);layout.addWidget(self.screen,1)
         row=QHBoxLayout();layout.addLayout(row)
         self.controls=[]
         for name,action in [("Back","back"),("Home","home"),("Recents","recents"),("Type","type")]:
@@ -106,7 +106,7 @@ class LocalDialog(QDialog):
         hint.setWordWrap(True);layout.addWidget(hint)
         self.screen.gesture.connect(self.enqueue)
         self.bus=Signals(self);self.bus.frame.connect(self.draw);self.bus.state.connect(self.show_state);self.bus.ended.connect(self.ended)
-        self.connected=False
+        self.connected=False;self.device_state="unknown"
         self.retry_count=0;self.reopen_pending=False
         self.retry_timer=QTimer(self);self.retry_timer.setSingleShot(True);self.retry_timer.timeout.connect(self.retry_connection)
         self.stop=threading.Event();self.thread=None;self.commands=queue.Queue(maxsize=1);self.can_control=False;self.last_frame=0
@@ -155,15 +155,23 @@ class LocalDialog(QDialog):
                     PROFILE.parent.mkdir(parents=True,exist_ok=True)
                     tmp=PROFILE.with_suffix(".tmp");tmp.write_bytes(win32crypt.CryptProtectData(ticket.encode(),"NOVA local",None,None,None,0));tmp.replace(PROFILE)
                     stage="Device connection";self.bus.state.emit("Device connected securely.")
-                    screen=False;next_status=0;approval_until=0
+                    screen=False;next_status=0;approval_until=0;blocked=False
                     while not self.stop.is_set():
                         try:action,args=self.commands.get_nowait()
                         except queue.Empty:
                             action,args=("status",{}) if time.monotonic()>=next_status or not screen else ("frame",{})
+                        if blocked and action not in ("status","frame"):
+                            action,args="status",{}
                         send(s,{"action":action,"args":args})
                         reply=json.loads(receive(s,8192))
                         if action=="status" and reply.get("ok"):
-                            screen=bool(reply.get("screen"));next_status=time.monotonic()+1.0
+                            state=reply.get("deviceState","unknown")
+                            blocked=state in ("locked","screen_off")
+                            screen=bool(reply.get("screen")) and not blocked;next_status=time.monotonic()+1.0
+                            if blocked:
+                                self.bus.state.emit("PHONE_OFF" if state=="screen_off" else "PHONE_LOCKED")
+                                continue_wait=0.5
+                                self.stop.wait(continue_wait);continue
                             if screen:approval_until=0
                             elif time.monotonic()>=approval_until:self.bus.state.emit("Device connected • "+str(reply.get("model","Android"))+" • screen sharing off — Start screen sharing if needed")
                         elif action=="request_screen" and reply.get("ok"):
@@ -173,7 +181,10 @@ class LocalDialog(QDialog):
                             frame=receive(s,400000)
                             if not self.stop.is_set():self.bus.frame.emit(frame,bool(reply.get("controls")))
                         elif not reply.get("ok"):
-                            self.bus.state.emit(str(reply.get("error","Phone rejected request")))
+                            state=reply.get("deviceState","")
+                            if state in ("locked","screen_off"):
+                                blocked=True;screen=False;self.bus.state.emit("PHONE_OFF" if state=="screen_off" else "PHONE_LOCKED")
+                            else:self.bus.state.emit(str(reply.get("error","Phone rejected request")))
                         self.stop.wait(0.12 if screen else 0.5)
         except Exception as e:
             retry=isinstance(e,(OSError,ConnectionError)) and not isinstance(e,ssl.SSLCertVerificationError) and stage!="Pairing authentication"
@@ -184,6 +195,15 @@ class LocalDialog(QDialog):
         if self.last_frame and time.monotonic()-self.last_frame>2:
             self.clear_frame();self.last_frame=0
     def show_state(self,s):
+        if s in ("PHONE_OFF","PHONE_LOCKED"):
+            self.device_state=s;self.clear_frame();self.last_frame=0
+            while True:
+                try:self.commands.get_nowait()
+                except queue.Empty:break
+            message="Phone screen off" if s=="PHONE_OFF" else "Phone locked"
+            self.screen.setText(message+"\nUnlock on your phone to continue")
+            self.state.setText("Connected locally • "+message);return
+        self.device_state="unknown"
         self.state.setText(s)
         if s.startswith("Device connected"):
             self.connected=True;self.retry_count=0
@@ -195,6 +215,7 @@ class LocalDialog(QDialog):
         if self.stop.is_set() or not self.isVisible():return
         p=QPixmap()
         if p.loadFromData(data):
+            self.device_state="unlocked"
             self.screen.setPixmap(p.scaled(self.screen.size(),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
             self.last_frame=time.monotonic();self.can_control=controls
             for b in self.controls:b.setEnabled(controls)
@@ -205,6 +226,8 @@ class LocalDialog(QDialog):
         try:self.commands.put_nowait((action,args))
         except queue.Full:pass
     def request_screen(self):
+        if self.device_state in ("PHONE_OFF","PHONE_LOCKED"):
+            self.state.setText("Unlock on your phone first.");return
         if not self.connected or self.thread is None:
             self.state.setText("Connect your device first.");return
         try:self.commands.put_nowait(("request_screen",{}))
