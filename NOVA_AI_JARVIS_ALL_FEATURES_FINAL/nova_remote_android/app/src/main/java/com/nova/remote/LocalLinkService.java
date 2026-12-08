@@ -66,15 +66,23 @@ public class LocalLinkService extends Service {
             .setContentTitle("NOVA requests screen sharing").setContentText("Tap to review Android screen-sharing approval.")
             .setContentIntent(click).setAutoCancel(true).setTimeoutAfter(120000).build());
     }
+    static final String UNLOCK_CHANNEL="nova_unlock_requests";
+    static void prepareUnlockChannel(Context c){
+        NotificationManager nm=c.getSystemService(NotificationManager.class);
+        NotificationChannel channel=new NotificationChannel(UNLOCK_CHANNEL,"NOVA unlock requests",NotificationManager.IMPORTANCE_HIGH);
+        channel.setDescription("Visible requests to authenticate locally on this phone");
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        nm.createNotificationChannel(channel);
+    }
     synchronized String requestUnlock(){
         if(current!=this||!notificationsVisible(this)||!MainActivity.prefs(this).getBoolean("local_link_enabled",false))return "Connection unavailable";
         if("unlocked".equals(ScreenService.deviceState(this)))return "Phone is already unlocked";
         long now=SystemClock.elapsedRealtime();
         if(lastUnlockRequest!=0&&now-lastUnlockRequest<15000)return "Unlock request already sent; check phone notifications";
         NotificationManager nm=getSystemService(NotificationManager.class);
-        String channel="nova_unlock_requests";
-        nm.createNotificationChannel(new NotificationChannel(channel,"NOVA unlock requests",NotificationManager.IMPORTANCE_HIGH));
-        if(nm.getNotificationChannel(channel).getImportance()==NotificationManager.IMPORTANCE_NONE)return "Enable NOVA unlock notifications on phone";
+        String channel=UNLOCK_CHANNEL;
+        prepareUnlockChannel(this);
+        if(nm.getNotificationChannel(channel).getImportance()==NotificationManager.IMPORTANCE_NONE)return "Enable NOVA unlock notifications in phone settings";
         lastUnlockRequest=now;
         Intent open=new Intent(this,UnlockActivity.class).putExtra("expires",now+120000);
         PendingIntent click=PendingIntent.getActivity(this,UNLOCK_NOTICE,open,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);

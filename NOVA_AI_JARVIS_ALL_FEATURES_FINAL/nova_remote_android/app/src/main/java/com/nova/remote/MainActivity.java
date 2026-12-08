@@ -363,6 +363,20 @@ public class MainActivity extends Activity {
         LocalLinkService link=LocalLinkService.current;
         text.setText((link==null?"Device connection stopped":link.localStatus)+"\nScreen: "+(ScreenService.localActive()?ScreenService.diagnostic():"Not shared"));
     }
+    void configureUnlockNotifications(){
+        LocalLinkService.prepareUnlockChannel(this);
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},93);return;
+        }
+        new AlertDialog.Builder(this).setTitle("Allow unlock notifications")
+            .setMessage("Enable NOVA unlock requests and allow them on the lock screen in Android settings. On Vivo, also check Settings > Notifications & status bar > Lock screen. This only permits notifications; your pattern or password stays protected by Android.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Open settings",(d,w)->{
+                Intent settings=new Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName())
+                    .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID,LocalLinkService.UNLOCK_CHANNEL);
+                try{startActivity(settings);}catch(ActivityNotFoundException e){startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()));}
+            }).show();
+    }
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(24,24,24,24);
@@ -373,6 +387,7 @@ public class MainActivity extends Activity {
         button(root,"Pair / connect device",v->localSetup());
         button(root,"Copy pairing ticket",v->copyLocalTicket());
         button(root,"Check connection status",v->localStatus());
+        button(root,"Lock-screen notification settings",v->configureUnlockNotifications());
         button(root,"Enable interactive controls",v->startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         button(root,"Start screen sharing",v->localCapture());
         button(root,"Stop screen sharing",v->stopService(new Intent(this,ScreenService.class)));

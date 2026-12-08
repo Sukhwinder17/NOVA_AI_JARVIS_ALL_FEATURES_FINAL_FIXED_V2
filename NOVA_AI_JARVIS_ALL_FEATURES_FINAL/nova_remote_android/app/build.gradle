@@ -2,7 +2,7 @@ plugins { id 'com.android.application' version '8.7.3' }
 android {
     namespace 'com.nova.remote'
     compileSdk 35
-    defaultConfig { applicationId 'com.nova.remote'; minSdk 26; targetSdk 35; versionCode 14; versionName '1.9.4' }
+    defaultConfig { applicationId 'com.nova.remote'; minSdk 26; targetSdk 35; versionCode 15; versionName '1.9.5' }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 
