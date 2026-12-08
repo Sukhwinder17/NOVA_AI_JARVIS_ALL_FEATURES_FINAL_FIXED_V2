@@ -113,6 +113,8 @@ final class LocalMirror implements AutoCloseable {
             if(!allowed())return;
             if("status".equals(action)){
                 json(out,new JSONObject().put("ok",true).put("model",android.os.Build.MODEL).put("deviceState",ScreenService.deviceState(owner)).put("screen",ScreenService.localActive()).put("ready",ScreenService.localActive()&&ScreenService.ready()));
+            }else if("request_unlock".equals(action)){
+                json(out,new JSONObject().put("ok",true).put("message",owner.requestUnlock()));
             }else if("request_screen".equals(action)){
                 if(!"unlocked".equals(ScreenService.deviceState(owner))){json(out,new JSONObject().put("ok",false).put("error","Unlock phone first"));continue;}
                 if(!ScreenService.localActive())owner.requestCapture();

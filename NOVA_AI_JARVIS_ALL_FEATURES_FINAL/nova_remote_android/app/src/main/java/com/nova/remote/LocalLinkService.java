@@ -7,11 +7,11 @@ public class LocalLinkService extends Service {
     static volatile LocalLinkService current;
     static final String CHANNEL="nova_local_link";
     static final String CAPTURE_ACTION="com.nova.remote.LOCAL_CAPTURE_REQUEST";
-    static final int NOTICE=61, REQUEST=62;
+    static final int NOTICE=61, REQUEST=62, UNLOCK_NOTICE=63;
     volatile String localStatus="Starting";
     volatile LocalMirror server;
     final Handler monitor=new Handler(Looper.getMainLooper());
-    long lastRequest=0, missingSince=0;
+    long lastRequest=0, missingSince=0, lastUnlockRequest=0;
     boolean foreground=false;
     static boolean notificationsVisible(Context c){
         NotificationManager nm=c.getSystemService(NotificationManager.class);
@@ -66,6 +66,23 @@ public class LocalLinkService extends Service {
             .setContentTitle("NOVA requests screen sharing").setContentText("Tap to review Android screen-sharing approval.")
             .setContentIntent(click).setAutoCancel(true).setTimeoutAfter(120000).build());
     }
+    synchronized String requestUnlock(){
+        if(current!=this||!notificationsVisible(this)||!MainActivity.prefs(this).getBoolean("local_link_enabled",false))return "Connection unavailable";
+        if("unlocked".equals(ScreenService.deviceState(this)))return "Phone is already unlocked";
+        long now=SystemClock.elapsedRealtime();
+        if(lastUnlockRequest!=0&&now-lastUnlockRequest<15000)return "Unlock request already sent; check phone notifications";
+        NotificationManager nm=getSystemService(NotificationManager.class);
+        String channel="nova_unlock_requests";
+        nm.createNotificationChannel(new NotificationChannel(channel,"NOVA unlock requests",NotificationManager.IMPORTANCE_HIGH));
+        if(nm.getNotificationChannel(channel).getImportance()==NotificationManager.IMPORTANCE_NONE)return "Enable NOVA unlock notifications on phone";
+        lastUnlockRequest=now;
+        Intent open=new Intent(this,UnlockActivity.class).putExtra("expires",now+120000);
+        PendingIntent click=PendingIntent.getActivity(this,UNLOCK_NOTICE,open,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+        nm.notify(UNLOCK_NOTICE,new Notification.Builder(this,channel).setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+            .setContentTitle("NOVA requests unlock").setContentText("Tap to open Android authentication. Enter your pattern on the phone.")
+            .setVisibility(Notification.VISIBILITY_PUBLIC).setContentIntent(click).setAutoCancel(true).setTimeoutAfter(120000).build());
+        return "Unlock request sent; tap notification on phone";
+    }
     @Override public int onStartCommand(Intent intent,int flags,int id){
         if(intent!=null&&"STOP".equals(intent.getAction())){MainActivity.prefs(this).edit().putBoolean("local_link_enabled",false).commit();stopSelf();return START_NOT_STICKY;}
         if(!MainActivity.prefs(this).getBoolean("local_link_enabled",false)||!MainActivity.notificationsAllowed(this)){stopSelf();return START_NOT_STICKY;}
@@ -85,7 +102,7 @@ public class LocalLinkService extends Service {
         monitor.removeCallbacks(checkLink);foreground=false;
         current=null;if(server!=null)server.close();
         if(ScreenService.localActive())stopService(new Intent(this,ScreenService.class));
-        getSystemService(NotificationManager.class).cancel(REQUEST);stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();
+        getSystemService(NotificationManager.class).cancel(REQUEST);getSystemService(NotificationManager.class).cancel(UNLOCK_NOTICE);stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();
     }
     @Override public IBinder onBind(Intent i){return null;}
 }

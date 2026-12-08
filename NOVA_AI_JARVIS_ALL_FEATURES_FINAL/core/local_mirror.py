@@ -99,6 +99,7 @@ class LocalDialog(QDialog):
             b=QPushButton(name);b.clicked.connect(fn);row.addWidget(b)
         self.screen=Viewer("Waiting for approved phone screen");self.screen.setStyleSheet("QLabel { background: #000; color: #ddd; border-radius: 8px; }");self.screen.setWordWrap(True);self.screen.setAlignment(Qt.AlignmentFlag.AlignCenter);self.screen.setMinimumSize(220,260);self.screen.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Expanding);layout.addWidget(self.screen,1)
         row=QHBoxLayout();layout.addLayout(row)
+        self.unlock_button=QPushButton("Request unlock on phone");self.unlock_button.setEnabled(False);self.unlock_button.clicked.connect(self.request_unlock);row.addWidget(self.unlock_button)
         self.controls=[]
         for name,action in [("Back","back"),("Home","home"),("Recents","recents"),("Type","type")]:
             b=QPushButton(name);b.clicked.connect(lambda checked=False,a=action:self.control(a));row.addWidget(b);self.controls.append(b);b.setEnabled(False)
@@ -160,7 +161,7 @@ class LocalDialog(QDialog):
                         try:action,args=self.commands.get_nowait()
                         except queue.Empty:
                             action,args=("status",{}) if time.monotonic()>=next_status or not screen else ("frame",{})
-                        if blocked and action not in ("status","frame"):
+                        if blocked and action not in ("status","frame","request_unlock"):
                             action,args="status",{}
                         send(s,{"action":action,"args":args})
                         reply=json.loads(receive(s,8192))
@@ -176,6 +177,8 @@ class LocalDialog(QDialog):
                                 self.bus.state.emit("Device connected • unlocked, resuming live screen")
                             if screen:approval_until=0
                             elif time.monotonic()>=approval_until:self.bus.state.emit("Device connected • "+str(reply.get("model","Android"))+" • screen sharing off — Start screen sharing if needed")
+                        elif action=="request_unlock":
+                            self.bus.state.emit("UNLOCK_REQUEST:"+str(reply.get("message",reply.get("error","Request unavailable"))))
                         elif action=="request_screen" and reply.get("ok"):
                             approval_until=time.monotonic()+120
                             self.bus.state.emit(str(reply.get("message","Approve screen on phone")))
@@ -197,8 +200,12 @@ class LocalDialog(QDialog):
         if self.last_frame and time.monotonic()-self.last_frame>2:
             self.clear_frame();self.last_frame=0
     def show_state(self,s):
+        if s.startswith("UNLOCK_REQUEST:"):
+            self.unlock_button.setToolTip(s.split(":",1)[1]);self.screen.setText(s.split(":",1)[1]);return
         if s in ("PHONE_OFF","PHONE_LOCKED"):
+            if self.device_state==s:return
             self.device_state=s;self.clear_frame();self.last_frame=0
+            self.unlock_button.setEnabled(self.connected)
             while True:
                 try:self.commands.get_nowait()
                 except queue.Empty:break
@@ -206,6 +213,7 @@ class LocalDialog(QDialog):
             self.screen.setText(message+"\nUnlock on your phone to continue")
             self.state.setText("Connected locally • "+message);return
         self.device_state="unknown"
+        self.unlock_button.setEnabled(False)
         self.state.setText(s)
         if "resuming live screen" in s:
             self.clear_frame();self.screen.setText("Resuming live screen...")
@@ -220,6 +228,7 @@ class LocalDialog(QDialog):
         p=QPixmap()
         if p.loadFromData(data):
             self.device_state="unlocked"
+            self.unlock_button.setEnabled(False)
             self.screen.setPixmap(p.scaled(self.screen.size(),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
             self.last_frame=time.monotonic();self.can_control=controls
             for b in self.controls:b.setEnabled(controls)
@@ -228,6 +237,10 @@ class LocalDialog(QDialog):
     def enqueue(self,action,args):
         if not self.can_control or self.stop.is_set() or time.monotonic()-self.last_frame>2:return
         try:self.commands.put_nowait((action,args))
+        except queue.Full:pass
+    def request_unlock(self):
+        if not self.connected or self.stop.is_set() or self.thread is None or self.device_state not in ("PHONE_OFF","PHONE_LOCKED"):return
+        try:self.commands.put_nowait(("request_unlock",{}))
         except queue.Full:pass
     def request_screen(self):
         if self.device_state in ("PHONE_OFF","PHONE_LOCKED"):
@@ -244,6 +257,7 @@ class LocalDialog(QDialog):
             args["text"]=text[:1000]
         self.enqueue(action,args)
     def clear_frame(self):
+        self.unlock_button.setEnabled(False)
         self.can_control=False;self.screen.clear();self.screen.setText("Waiting for approved phone screen")
         for b in self.controls:b.setEnabled(False)
     def disconnect(self):
