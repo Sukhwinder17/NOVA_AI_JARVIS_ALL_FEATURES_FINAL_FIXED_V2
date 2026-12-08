@@ -24,7 +24,7 @@ public class ScreenService extends Service {
     static android.util.DisplayMetrics metrics(Context c){android.util.DisplayMetrics dm=new android.util.DisplayMetrics();c.getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealMetrics(dm);return dm;}
     static boolean unlocked(){ScreenService s=current;return s!=null&&!s.getSystemService(KeyguardManager.class).isKeyguardLocked();}
     static boolean matchingDisplay(){ScreenService s=current;if(s==null)return false;android.util.DisplayMetrics dm=metrics(s);return dm.widthPixels==s.captureWidth&&dm.heightPixels==s.captureHeight;}
-    static boolean active(){ScreenService s=current;return s!=null&&(s.localMode?LocalLinkService.current!=null:MainActivity.sharingEnabled(s))&&MainActivity.notificationsAllowed(s);}
+    static boolean active(){ScreenService s=current;return s!=null&&(s.localMode?LocalLinkService.current!=null&&LocalLinkService.notificationsVisible(s)&&MainActivity.prefs(s).getBoolean("local_link_enabled",false):MainActivity.sharingEnabled(s))&&MainActivity.notificationsAllowed(s);}
     static String frame()throws Exception{
         ScreenService s=current;if(!ready()||s==null)throw new Exception(diagnostic());
         // MediaProjection may produce no new buffers for an unchanged screen.
@@ -39,7 +39,7 @@ public class ScreenService extends Service {
         NotificationManager nm=getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("nova_screen","NOVA screen sharing",NotificationManager.IMPORTANCE_DEFAULT));
         PendingIntent stop=PendingIntent.getService(this,32,new Intent(this,ScreenService.class).setAction("STOP"),PendingIntent.FLAG_IMMUTABLE);
-        startForeground(32,new Notification.Builder(this,"nova_screen").setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("NOVA screen sharing").setContentText(localMode?"Local hotspot mirroring active. Tap Stop to end.":"Screen sharing active. Tap Stop to end the session.").addAction(android.R.drawable.ic_menu_close_clear_cancel,"Stop",stop).setOngoing(true).build());
+        startForeground(32,new Notification.Builder(this,"nova_screen").setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("NOVA screen sharing").setContentText(localMode?"Local hotspot mirroring active. Tap Stop to end.":"Screen sharing active. Tap Stop to end the session.").addAction(android.R.drawable.ic_menu_close_clear_cancel,"Stop",stop).setCategory(Notification.CATEGORY_SERVICE).setOnlyAlertOnce(true).setOngoing(true).build());
         Intent data=i.getParcelableExtra("capture");
         if(data==null){stopSelf();return START_NOT_STICKY;}
         try{

@@ -70,7 +70,7 @@ final class LocalMirror implements AutoCloseable {
         return "NOVA1|"+address+":"+PORT+"|"+pin+"|"+secret;
     }
     void start(){new Thread(this::serve,"nova-local-tls").start();}
-    boolean allowed(){return !closed&&LocalLinkService.current==owner&&MainActivity.notificationsAllowed(owner)&&secret.equals(MainActivity.prefs(owner).getString(SECRET,""));}
+    boolean allowed(){return !closed&&LocalLinkService.current==owner&&owner.server==this&&LocalLinkService.notificationsVisible(owner)&&MainActivity.prefs(owner).getBoolean("local_link_enabled",false)&&secret.equals(MainActivity.prefs(owner).getString(SECRET,""));}
     void serve(){
         try{
             KeyStore ks=keys(owner);
@@ -89,7 +89,7 @@ final class LocalMirror implements AutoCloseable {
                     owner.localStatus="Negotiating TLS with local laptop";socket.startHandshake();
                     handle(socket);
                 }catch(SocketTimeoutException ignored){}catch(Exception e){if(allowed()){owner.localStatus="Local connection: "+e.getClass().getSimpleName();android.util.Log.w("NOVA_LOCAL",owner.localStatus,e);}}
-                finally{client=null;if(allowed())owner.updateNotice(false);}
+                finally{boolean hadClient=client!=null;client=null;if(hadClient&&allowed()){owner.localStatus="Waiting for saved laptop";owner.updateNotice(false);}}
             }
         }catch(Exception e){if(!closed){owner.localStatus="Local server error: "+e.getClass().getSimpleName();android.util.Log.w("NOVA_LOCAL",owner.localStatus,e);}}
         finally{close();}
