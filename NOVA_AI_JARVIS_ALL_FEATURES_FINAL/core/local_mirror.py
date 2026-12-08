@@ -166,12 +166,14 @@ class LocalDialog(QDialog):
                         reply=json.loads(receive(s,8192))
                         if action=="status" and reply.get("ok"):
                             state=reply.get("deviceState","unknown")
+                            was_blocked=blocked
                             blocked=state in ("locked","screen_off")
                             screen=bool(reply.get("screen")) and not blocked;next_status=time.monotonic()+1.0
                             if blocked:
                                 self.bus.state.emit("PHONE_OFF" if state=="screen_off" else "PHONE_LOCKED")
-                                continue_wait=0.5
-                                self.stop.wait(continue_wait);continue
+                                self.stop.wait(0.25);continue
+                            if was_blocked and screen:
+                                self.bus.state.emit("Device connected • unlocked, resuming live screen")
                             if screen:approval_until=0
                             elif time.monotonic()>=approval_until:self.bus.state.emit("Device connected • "+str(reply.get("model","Android"))+" • screen sharing off — Start screen sharing if needed")
                         elif action=="request_screen" and reply.get("ok"):
@@ -205,6 +207,8 @@ class LocalDialog(QDialog):
             self.state.setText("Connected locally • "+message);return
         self.device_state="unknown"
         self.state.setText(s)
+        if "resuming live screen" in s:
+            self.clear_frame();self.screen.setText("Resuming live screen...")
         if s.startswith("Device connected"):
             self.connected=True;self.retry_count=0
         if "screen sharing off" in s:self.clear_frame()
