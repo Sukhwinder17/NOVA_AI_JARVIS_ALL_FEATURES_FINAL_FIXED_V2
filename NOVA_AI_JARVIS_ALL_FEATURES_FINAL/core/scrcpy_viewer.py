@@ -67,7 +67,7 @@ class ScrcpyDialog(QDialog):
         title = QLabel("High-speed screen mirroring — scrcpy")
         layout.addWidget(title)
         desc = QLabel("Use an Android device you own and have authorized for USB or wireless debugging. "
-                      "Firebase pairing does not authorize ADB. On wireless, use a trusted network.")
+                      "NOVA hotspot pairing does not authorize ADB. On wireless, use a trusted network.")
         desc.setWordWrap(True); layout.addWidget(desc)
         self.state = QLabel("Checking scrcpy and connected devices...")
         self.state.setWordWrap(True); layout.addWidget(self.state)
@@ -110,8 +110,8 @@ class ScrcpyDialog(QDialog):
         self.connect_button.clicked.connect(self.one_click)
         setup_row.addWidget(self.pair_button);setup_row.addWidget(self.connect_button)
         layout.addLayout(setup_row)
-        self.internet_button = QPushButton("Use internet companion")
-        self.internet_button.clicked.connect(lambda: self.internet_requested.emit("Internet mode selected"))
+        self.internet_button = QPushButton("Use NOVA hotspot viewer")
+        self.internet_button.clicked.connect(lambda: self.internet_requested.emit("Hotspot viewer selected"))
         layout.addWidget(self.internet_button)
         self.mode_label = QLabel("Connection mode: Not connected")
         layout.addWidget(self.mode_label)
@@ -119,7 +119,7 @@ class ScrcpyDialog(QDialog):
         guide = QLabel("Offline: use an authorized USB cable, trusted Wi-Fi, or a laptop hotspot. "
                        "No internet is needed for scrcpy. For a hotspot, turn it on in Windows and join it on Android first. "
                        "Airplane mode works over USB, or Wi-Fi if you turn it back on. "
-                       "Internet fallback uses the separately paired NOVA companion.")
+                       "The NOVA hotspot viewer is separately paired and does not require ADB.")
         guide.setWordWrap(True);layout.addWidget(guide)
         self.quality = QComboBox()
         self.quality.addItem("Balanced • up to 60 FPS / 4 Mbps", ("1280", "60", "4M"))
