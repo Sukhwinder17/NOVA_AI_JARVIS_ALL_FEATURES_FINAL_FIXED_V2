@@ -5,7 +5,7 @@ from urllib.request import Request, urlopen
 from urllib.parse import urlencode
 from urllib.error import HTTPError
 import win32crypt
-from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot, QTimer, Qt, QProcess, QProcessEnvironment
+from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot, QTimer, Qt, QProcess, QProcessEnvironment, QSettings
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QInputDialog, QComboBox, QHBoxLayout, QFileDialog, QSizePolicy
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QToolBar, QMessageBox, QPlainTextEdit
@@ -353,8 +353,32 @@ class RemoteNova(main.NovaWindow):
         bar=QToolBar("Phone",self);self.addToolBar(bar)
         self.phone_button=QPushButton("CONNECT PHONE")
         self.phone_button.clicked.connect(self.open_phone_remote);bar.addWidget(self.phone_button)
+        self.audio_settings=QSettings("NOVA","PhoneRemote")
+        self.audio_on_laptop=self.audio_settings.value("audio_on_laptop",True,type=bool)
+        self.audio_switch_pending=False
+        self.audio_restart_timer=QTimer(self);self.audio_restart_timer.setSingleShot(True)
+        self.audio_restart_timer.timeout.connect(self.finish_audio_stop)
+        self.audio_button=QPushButton();bar.addWidget(self.audio_button)
+        self.audio_button.clicked.connect(self.toggle_phone_audio)
+        self.update_audio_button()
         from PyQt6.QtWidgets import QApplication
         QApplication.instance().aboutToQuit.connect(self.stop_phone_remote)
+    def update_audio_button(self):
+        self.audio_button.setText("AUDIO: LAPTOP" if self.audio_on_laptop else "AUDIO: PHONE")
+        self.audio_button.setToolTip("Click to switch audio output. Active mirroring briefly restarts.")
+        self.audio_button.setEnabled(not self.audio_switch_pending)
+    def toggle_phone_audio(self):
+        if self.audio_switch_pending:return
+        self.audio_on_laptop=not self.audio_on_laptop
+        self.audio_settings.setValue("audio_on_laptop",self.audio_on_laptop)
+        if self.phone_requested and self.phone_remote.state()!=QProcess.ProcessState.NotRunning:
+            self.audio_switch_pending=True
+            self.phone_stable.stop();self.phone_retry.stop()
+            self.audio_restart_timer.start(2500)
+            self.phone_remote.terminate()
+        self.update_audio_button()
+    def finish_audio_stop(self):
+        if self.phone_remote.state()!=QProcess.ProcessState.NotRunning:self.phone_remote.kill()
     def open_phone_remote(self):
         if self.phone_requested:
             self.stop_phone_remote();return
@@ -401,7 +425,9 @@ class RemoteNova(main.NovaWindow):
             self.phone_serial=devices[0]
         if self.phone_serial in devices:
             self.phone_output=""
-            self.phone_remote.start(str(self.phone_scrcpy),["--serial",self.phone_serial,"-b","8M"])
+            args=["--serial",self.phone_serial,"-b","8M"]
+            if not self.audio_on_laptop:args.append("--no-audio")
+            self.phone_remote.start(str(self.phone_scrcpy),args)
             return
         if self.phone_stage=="devices":
             try: endpoint=private_endpoint(self.phone_serial)
@@ -417,7 +443,7 @@ class RemoteNova(main.NovaWindow):
     def abort_phone_probe(self):
         if self.phone_probe.state()!=QProcess.ProcessState.NotRunning:self.phone_probe.kill()
     def phone_remote_started(self):
-        if not self.phone_requested:
+        if not self.phone_requested or self.audio_switch_pending:
             self.phone_remote.terminate();return
         self.phone_button.setText("STOP PHONE")
         self.phone_button.setToolTip("Viewer running. Click to stop mirroring and reconnection.")
@@ -430,6 +456,12 @@ class RemoteNova(main.NovaWindow):
     def phone_remote_finished(self,code,status):
         self.phone_stable.stop()
         self.phone_remote_output()
+        if self.audio_switch_pending:
+            self.audio_restart_timer.stop();self.audio_switch_pending=False;self.update_audio_button()
+            if self.phone_requested:
+                self.phone_button.setToolTip("Switching audio output; reopening the authorized phone viewer.")
+                self.phone_retry.start(1000)
+            return
         if not self.phone_requested:return
         text=self.phone_output.lower()
         dropped=any(x in text for x in ("device disconnected","device offline","connection lost","connection reset","broken pipe","server disconnected","demuxer error"))
@@ -439,6 +471,8 @@ class RemoteNova(main.NovaWindow):
     def phone_remote_error(self,error):
         if error==QProcess.ProcessError.FailedToStart:
             self.phone_stable.stop()
+            if self.audio_switch_pending:
+                self.audio_restart_timer.stop();self.audio_switch_pending=False;self.update_audio_button()
             self.schedule_phone_retry("Could not launch scrcpy.")
     def schedule_phone_retry(self,reason):
         if not self.phone_requested or self.phone_retry.isActive():return
@@ -453,6 +487,7 @@ class RemoteNova(main.NovaWindow):
         self.phone_retry.start(delay)
     def end_phone_session(self):
         self.phone_requested=False
+        self.audio_restart_timer.stop();self.audio_switch_pending=False;self.update_audio_button()
         self.phone_retry.stop();self.phone_stable.stop();self.phone_probe_timeout.stop()
         self.phone_button.setText("CONNECT PHONE");self.phone_button.setToolTip("Start live phone viewer")
     def stop_phone_remote(self):
