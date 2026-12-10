@@ -190,7 +190,7 @@ def learning_resources(parameters: dict, player=None, **kwargs) -> str:
 
 TOOL = {
     "name": "learning_resources",
-    "description": "Provides roadmaps, recommended YouTube channels, websites, documentation, and practice resources for learning topics (e.g. DSA, Python, Machine Learning, Web Development). Can also optionally open curated resources in the browser.",
+    "description": "Only when the user explicitly requests learning resources, provides roadmaps, recommended YouTube channels, websites, documentation, and practice resources for learning topics (e.g. DSA, Python, Machine Learning, Web Development). Can also optionally open curated resources in the browser.",
     "parameters": {
         "type": "OBJECT",
         "properties": {

@@ -330,13 +330,17 @@ class TaskPlanner:
         # ----------------------------------------------------
         # 5. LEARNING REQUESTS ("I want to learn DSA", etc.)
         # ----------------------------------------------------
-        if re.search(r"\b(?:i\s+want\s+to\s+learn|learn|learning|guide\s+(?:for|to)|study|how\s+to\s+start|channels?\s+for)\b", low):
+        from .intent_router import is_resource_request
+        if is_resource_request(t):
             # Check if this is a learning request for a topic
             m_learn = re.search(
                 r"(?:i\s+want\s+to\s+learn|how\s+to\s+learn|guide\s+for|channels?\s+for|resources?\s+for)\s+(.+)$",
                 low
             )
             topic = m_learn.group(1).strip() if m_learn else ""
+            if not topic:
+                m_resource = re.search(r"\b(?:resources?|roadmaps?|tutorials?|courses?|channels?)\s+(?:for|to learn|on|about)\s+(.+)$", low)
+                topic = m_resource.group(1).strip() if m_resource else ""
             if not topic:
                 for kw in ("dsa", "python", "machine learning", "web development", "sql", "deep learning", "algorithms"):
                     if kw in low:

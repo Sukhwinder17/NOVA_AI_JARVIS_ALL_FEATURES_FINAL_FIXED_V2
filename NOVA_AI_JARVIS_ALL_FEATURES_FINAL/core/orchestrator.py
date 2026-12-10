@@ -9,6 +9,7 @@ from .plugin_loader import discover_plugins
 from .llm_router import LLMRouter
 from .task_state import TaskManager
 from .task_planner import TaskPlanner
+from .intent_router import classify_intent, command_text
 from . import config
 from memory.memory_manager import load_memory, format_memory_for_prompt
 from memory.conversation_history import load_history, append_message
@@ -688,7 +689,9 @@ class NovaOrchestrator:
         if not text:
             return "", "local"
 
-        direct = self._direct(text)
+        mode = classify_intent(text, pending=bool(self.task_manager.get_task() or self.task_manager.pending_confirmation or self._pending_sms_schedule), attachment=bool(self.task_manager.last_attachment))
+        self._log('Intent: ' + mode)
+        direct = self._direct(command_text(text)) if mode in ('action', 'continuation') else None
         if direct is not None:
             if direct == "__LISTEN__":
                 reply, used = "Listening.", "local"
@@ -711,7 +714,7 @@ class NovaOrchestrator:
         reply, used = self.router.run(
             text,
             self.history,
-            {"memory": format_memory_for_prompt(memory)},
+            {"memory": format_memory_for_prompt(memory), "intent": mode, "player": self.ui, "task_manager": self.task_manager, "session_memory": memory},
             provider,
         )
         self._last_provider = used
