@@ -361,8 +361,46 @@ class RemoteNova(main.NovaWindow):
         self.audio_button=QPushButton();bar.addWidget(self.audio_button)
         self.audio_button.clicked.connect(self.toggle_phone_audio)
         self.update_audio_button()
+        self.phone_key_process=QProcess(self)
+        self.phone_key_process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.phone_key_process.finished.connect(self.phone_key_finished)
+        self.phone_key_process.errorOccurred.connect(self.phone_key_error)
+        self.phone_key_timer=QTimer(self);self.phone_key_timer.setSingleShot(True)
+        self.phone_key_timer.timeout.connect(self.abort_phone_key)
+        self.phone_key_buttons=[]
+        for label,key,tip in [("VOL -",25,"Decrease Android volume"),("VOL +",24,"Increase Android volume"),("SCREEN OFF",223,"Put phone to sleep; Android lock settings apply"),("SCREEN ON",224,"Wake phone display; authentication remains required")]:
+            button=QPushButton(label);button.setToolTip(tip)
+            button.clicked.connect(lambda checked=False,k=key:self.send_phone_key(k))
+            bar.addWidget(button);self.phone_key_buttons.append(button)
+        self.update_phone_keys()
         from PyQt6.QtWidgets import QApplication
         QApplication.instance().aboutToQuit.connect(self.stop_phone_remote)
+    def update_phone_keys(self):
+        available=(self.phone_requested and bool(self.phone_serial) and not self.audio_switch_pending
+                   and self.phone_remote.state()==QProcess.ProcessState.Running
+                   and self.phone_key_process.state()==QProcess.ProcessState.NotRunning)
+        for button in self.phone_key_buttons:button.setEnabled(available)
+    def send_phone_key(self,key):
+        if key not in (24,25,223,224):return
+        if not self.phone_requested or not self.phone_serial or not self.phone_adb:return
+        if self.audio_switch_pending or self.phone_remote.state()!=QProcess.ProcessState.Running:return
+        if self.phone_key_process.state()!=QProcess.ProcessState.NotRunning:return
+        self.phone_key_process.setProcessEnvironment(self.phone_remote.processEnvironment())
+        self.phone_key_process.setWorkingDirectory(str(self.phone_scrcpy.parent))
+        self.phone_key_process.start(self.phone_adb,["-s",self.phone_serial,"shell","input","keyevent",str(key)])
+        self.phone_key_timer.start(4000);self.update_phone_keys()
+    def phone_key_finished(self,code,status):
+        self.phone_key_timer.stop()
+        output=bytes(self.phone_key_process.readAllStandardOutput()).decode("utf-8","replace")
+        self.update_phone_keys()
+        if self.phone_requested and (code!=0 or status!=QProcess.ExitStatus.NormalExit):
+            self.statusBar().showMessage("Phone button failed. Check the authorized connection. "+output.strip()[:160],6000)
+    def phone_key_error(self,error):
+        if error==QProcess.ProcessError.FailedToStart:
+            self.phone_key_timer.stop();self.update_phone_keys()
+            if self.phone_requested:self.statusBar().showMessage("Could not send phone button command.",5000)
+    def abort_phone_key(self):
+        if self.phone_key_process.state()!=QProcess.ProcessState.NotRunning:self.phone_key_process.kill()
     def update_audio_button(self):
         self.audio_button.setText("AUDIO: LAPTOP" if self.audio_on_laptop else "AUDIO: PHONE")
         self.audio_button.setToolTip("Click to switch audio output. Active mirroring briefly restarts.")
@@ -376,7 +414,7 @@ class RemoteNova(main.NovaWindow):
             self.phone_stable.stop();self.phone_retry.stop()
             self.audio_restart_timer.start(2500)
             self.phone_remote.terminate()
-        self.update_audio_button()
+        self.update_audio_button();self.update_phone_keys()
     def finish_audio_stop(self):
         if self.phone_remote.state()!=QProcess.ProcessState.NotRunning:self.phone_remote.kill()
     def open_phone_remote(self):
@@ -447,14 +485,14 @@ class RemoteNova(main.NovaWindow):
             self.phone_remote.terminate();return
         self.phone_button.setText("STOP PHONE")
         self.phone_button.setToolTip("Viewer running. Click to stop mirroring and reconnection.")
-        self.phone_stable.start(30000)
+        self.phone_stable.start(30000);self.update_phone_keys()
     def reset_phone_retries(self):
         if self.phone_requested and self.phone_remote.state()==QProcess.ProcessState.Running:self.phone_attempt=0
     def phone_remote_output(self):
         chunk=bytes(self.phone_remote.readAllStandardOutput()).decode("utf-8","replace")
         self.phone_output=(self.phone_output+chunk)[-4000:]
     def phone_remote_finished(self,code,status):
-        self.phone_stable.stop()
+        self.phone_stable.stop();self.update_phone_keys()
         self.phone_remote_output()
         if self.audio_switch_pending:
             self.audio_restart_timer.stop();self.audio_switch_pending=False;self.update_audio_button()
@@ -487,6 +525,7 @@ class RemoteNova(main.NovaWindow):
         self.phone_retry.start(delay)
     def end_phone_session(self):
         self.phone_requested=False
+        self.phone_key_timer.stop();self.abort_phone_key();self.update_phone_keys()
         self.audio_restart_timer.stop();self.audio_switch_pending=False;self.update_audio_button()
         self.phone_retry.stop();self.phone_stable.stop();self.phone_probe_timeout.stop()
         self.phone_button.setText("CONNECT PHONE");self.phone_button.setToolTip("Start live phone viewer")
