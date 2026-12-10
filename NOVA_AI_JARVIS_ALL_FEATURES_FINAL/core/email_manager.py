@@ -32,6 +32,31 @@ def _gmail_credentials_file() -> Path | None:
             return path
     return None
 
+def import_gmail_credentials(filename: str) -> Path:
+    """Import a user-selected Google Desktop client; never import account tokens."""
+    try:
+        raw = Path(filename).read_bytes()
+        if len(raw) > 65536:
+            raise ValueError
+        obj = json.loads(raw)
+        installed = obj.get("installed", {})
+        if not isinstance(installed, dict):
+            raise ValueError
+        if not str(installed.get("client_id", "")).endswith(".apps.googleusercontent.com"):
+            raise ValueError
+        if not installed.get("client_secret"):
+            raise ValueError
+        if installed.get("auth_uri") != "https://accounts.google.com/o/oauth2/auth" and installed.get("auth_uri") != "https://accounts.google.com/o/oauth2/v2/auth":
+            raise ValueError
+        if installed.get("token_uri") not in ("https://oauth2.googleapis.com/token", "https://accounts.google.com/o/oauth2/token"):
+            raise ValueError
+    except Exception:
+        raise ValueError("Select the Desktop app OAuth client JSON downloaded from Google Cloud, not a token or service-account file.") from None
+    target = config.BASE_DIR / "config" / "google_credentials.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(raw)
+    return target
+
 def _gmail_setup_message() -> str:
     """Open Google's official client page and return a one-time setup message."""
     try:
@@ -65,12 +90,22 @@ def connect_gmail_oauth(email_hint: str = "") -> str:
             "pip install -r requirements.txt"
         )
 
+    hint = email_hint.strip().lower()
+    # Verify the stored account with Gmail before opening a browser.
+    if hint:
+        try:
+            saved = _gmail_service(hint)
+            if saved:
+                profile = saved.users().getProfile(userId="me").execute()
+                if str(profile.get("emailAddress", "")).strip().lower() == hint:
+                    return f"Connected to {hint} using your saved Google authorization."
+        except Exception:
+            pass
     cred_file = _gmail_credentials_file()
     if not cred_file:
         return _gmail_setup_message()
 
     GMAIL_TOKEN_DIR.mkdir(parents=True, exist_ok=True)
-    hint = email_hint.strip().lower()
     token_file = GMAIL_TOKEN_DIR / f"{_safe_token_name(hint or 'gmail')}.json"
     creds = None
 
@@ -105,12 +140,12 @@ def connect_gmail_oauth(email_hint: str = "") -> str:
             creds = None
 
     if not creds or not creds.valid:
-        flow = InstalledAppFlow.from_client_secrets_file(str(cred_file), GMAIL_SCOPES)
+        flow = InstalledAppFlow.from_client_secrets_file(str(cred_file), GMAIL_SCOPES, autogenerate_code_verifier=True)
         # login_hint preselects the address when Google supports it; the password
         # remains entirely inside Google's browser page.
         # Always show Google's account chooser on a fresh sign-in.
         # The user never types their Gmail password into NOVA.
-        kwargs = {"open_browser": True, "prompt": "select_account"}
+        kwargs = {"open_browser": True, "prompt": "select_account", "access_type": "offline"}
         if hint:
             kwargs["login_hint"] = hint
         creds = flow.run_local_server(
@@ -119,21 +154,23 @@ def connect_gmail_oauth(email_hint: str = "") -> str:
             port=0,
             **kwargs,
         )
-        token_file.write_text(creds.to_json(), encoding="utf-8")
+        # Do not persist a newly authorized token until the account is verified.
 
     from googleapiclient.discovery import build
     service = build("gmail", "v1", credentials=creds, cache_discovery=False)
     profile = service.users().getProfile(userId="me").execute()
-    address = (profile.get("emailAddress") or email_hint).strip()
+    address = str(profile.get("emailAddress") or "").strip().lower()
     if not address:
         raise RuntimeError("Google sign-in completed but Gmail did not return the account address.")
+    if hint and address != hint:
+        return f"Google authorized {address}, not {hint}. No new account was saved. Run connect email again and select the requested account."
 
     # Keep one stable token per actual Google account.
     actual_token = GMAIL_TOKEN_DIR / f"{_safe_token_name(address)}.json"
+    actual_token.write_text(creds.to_json(), encoding="utf-8")
     if actual_token != token_file:
-        actual_token.write_text(creds.to_json(), encoding="utf-8")
         _delete_bad_token(token_file)
-        token_file = actual_token
+    token_file = actual_token
 
     data = _load()
     data[address.lower()] = {

@@ -26,6 +26,8 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QSizePolicy,
     QInputDialog,
+    QFileDialog,
+    QMessageBox,
     QDialog,
     QSlider,
     QLineEdit,
@@ -38,6 +40,7 @@ class SignalBus(QObject):
     error = pyqtSignal(str)
     voice_text = pyqtSignal(str)
     email_retry = pyqtSignal(str, str)
+    gmail_connected = pyqtSignal(str)
     vision_hotkey = pyqtSignal()
     vision_done = pyqtSignal(str)
 
@@ -650,6 +653,7 @@ class NovaWindow(QMainWindow):
         self.bus.state.connect(self.on_state)
         self.bus.voice_text.connect(self.on_voice_text)
         self.bus.email_retry.connect(self.on_email_retry)
+        self.bus.gmail_connected.connect(self._gmail_connect_done)
         self.bus.vision_hotkey.connect(self.global_screen_vision)
         self.bus.vision_done.connect(self.on_vision_done)
         self._vision_busy = False
@@ -1143,10 +1147,22 @@ class NovaWindow(QMainWindow):
             self.add_message("NOVA", "Stopped speaking.")
             return
 
-        if low in ("connect email", "connect my email", "add email", "connect an email"):
-            # One-click Gmail connection: no email/password dialog.
-            # Google opens its own account chooser/sign-in page in the browser.
-            self._begin_email_connect("")
+        email_connect = re.fullmatch(
+            r"(?:connect|add|link)\s+(?:(?:my|an?)\s+)?(?:email|gmail)(?:\s+([^\s@]+@[^\s@]+\.[^\s@]+))?[.!]?",
+            text, re.I)
+        if email_connect:
+            address = email_connect.group(1) or ""
+            if not address:
+                address, ok = QInputDialog.getText(self, "Connect Gmail",
+                    "Enter your Gmail address. Sign-in and consent happen only on Google.",
+                    QLineEdit.EchoMode.Normal)
+                if not ok:
+                    return
+            address = address.strip().lower()
+            if not re.fullmatch(r"[^@\s]+@(?:gmail\.com|googlemail\.com)", address):
+                self.add_message("NOVA", "Enter a valid personal Gmail address, for example name@gmail.com.")
+                return
+            self._begin_email_connect(address)
             return
 
         self.sphere.set_expression("CURIOUS")
@@ -1169,7 +1185,35 @@ class NovaWindow(QMainWindow):
         is_gmail = not address or address.lower().endswith(("@gmail.com", "@googlemail.com"))
 
         if is_gmail:
-            self.add_message("NOVA", "Opening secure Google sign-in…")
+            from core.email_manager import _gmail_credentials_file, _load, import_gmail_credentials, GMAIL_SETUP_URL
+            if getattr(self, "_gmail_connecting", False):
+                self.add_message("NOVA", "Google sign-in is already in progress.")
+                return
+            existing = _load().get(address.lower(), {})
+            if not _gmail_credentials_file() and existing.get("type") != "gmail_oauth":
+                choice = QMessageBox.question(self, "One-time Gmail setup",
+                    "NOVA needs its own Google Desktop OAuth client before it can access Gmail.\n\n"
+                    "Have you already downloaded the Desktop OAuth JSON?\n"
+                    "Yes: select the downloaded file. No: open the Google setup page.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel)
+                if choice == QMessageBox.StandardButton.No:
+                    QDesktopServices.openUrl(QUrl(GMAIL_SETUP_URL))
+                    self.add_message("NOVA", "Enable Gmail API, configure Google Auth consent, create a Desktop OAuth client, and download its JSON. Then type connect email again and select the file.")
+                    return
+                if choice != QMessageBox.StandardButton.Yes:
+                    return
+                from pathlib import Path
+                filename, _ = QFileDialog.getOpenFileName(self, "Select Google Desktop OAuth JSON",
+                    str(Path.home() / "Downloads"), "Google OAuth JSON (*.json)")
+                if not filename:
+                    return
+                try:
+                    import_gmail_credentials(filename)
+                except Exception as exc:
+                    self.add_message("NOVA", "Could not import the OAuth client: " + str(exc))
+                    return
+            self._gmail_connecting = True
+            self.add_message("NOVA", "Checking saved authorization or opening secure Google sign-in…")
             self.set_state("THINKING")
 
             def gmail_work():
@@ -1180,7 +1224,7 @@ class NovaWindow(QMainWindow):
                     })
                 except Exception as exc:
                     reply = f"Email connection failed: {exc}"
-                self.bus.reply.emit(str(reply), "local")
+                self.bus.gmail_connected.emit(str(reply))
 
             Worker(gmail_work).start()
             return
@@ -1214,6 +1258,10 @@ class NovaWindow(QMainWindow):
                 self.bus.email_retry.emit(address, reply)
 
         Worker(email_work).start()
+
+    def _gmail_connect_done(self, reply):
+        self._gmail_connecting = False
+        self.on_reply(reply, "local")
 
     def on_email_retry(self, address, error):
         """Ask again only for non-Gmail IMAP credentials."""

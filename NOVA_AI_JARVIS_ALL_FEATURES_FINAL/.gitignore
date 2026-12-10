@@ -13,3 +13,6 @@ credentials.json
 
 # WhatsApp linked-device session data (never commit)
 data/whatsapp/
+
+# Google account authorization tokens (never commit)
+data/gmail_tokens_v2/
