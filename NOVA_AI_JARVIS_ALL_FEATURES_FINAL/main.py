@@ -23,6 +23,10 @@ from ui import NovaWindow
 APP_DIR=Path(__file__).resolve().parent
 
 def main():
+    # Qt WebEngine must initialize shared GL contexts before QApplication.
+    # It is optional, and an unavailable visual plugin must not prevent NOVA startup.
+    from PyQt6.QtCore import QCoreApplication, Qt
+    QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app=QApplication(sys.argv)
     app.setApplicationName('NOVA AI')
     orchestrator=NovaOrchestrator()
