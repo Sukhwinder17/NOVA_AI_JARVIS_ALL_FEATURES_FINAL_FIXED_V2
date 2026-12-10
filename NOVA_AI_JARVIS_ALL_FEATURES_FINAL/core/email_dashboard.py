@@ -10,16 +10,7 @@ from PyQt6.QtWidgets import (QDialog,QWidget,QVBoxLayout,QHBoxLayout,QGridLayout
 from . import email_intelligence as intel
 from . import email_manager as mail
 
-STYLE = """
-QDialog,QWidget {background:#081019;color:#d9edf5;font:13px 'Segoe UI'}
-QLabel {color:#d9edf5}
-QPushButton,QComboBox,QLineEdit {background:#112735;color:#d9f8ff;border:1px solid #294958;border-radius:6px;padding:7px}
-QPushButton:hover {background:#214656}
-QPushButton:disabled {color:#657d88;background:#101b25}
-QListWidget,QPlainTextEdit {background:#0c1923;color:#d9edf5;border:1px solid #284654;border-radius:6px;padding:6px}
-QListWidget::item {padding:8px;border-bottom:1px solid #213643}
-QListWidget::item:selected {background:#204a5b;color:#fff}
-"""
+from .workspace_style import STYLE
 FILTERS=("All loaded","Unread","Priority","Deadlines","Possible replies","Follow-up","Suspicious indicators","Attachments","Starred")+intel.CATEGORIES
 
 class Bus(QObject):
@@ -34,8 +25,8 @@ class EmailDashboard(QDialog):
         self.bus=Bus(self); self.bus.result.connect(self.finished_work)
         self.setWindowTitle("NOVA | Email Intelligence")
         self.resize(1150,720); self.setStyleSheet(STYLE)
-        root=QVBoxLayout(self)
-        header=QLabel("EMAIL INTELLIGENCE"); header.setStyleSheet("font-size:23px;font-weight:700;color:#8de8f5")
+        root=QVBoxLayout(self);root.setContentsMargins(0,0,0,0);root.setSpacing(8)
+        header=QLabel("Email intelligence"); header.setObjectName("panelTitle")
         root.addWidget(header)
         top=QHBoxLayout(); root.addLayout(top)
         self.account=QComboBox(); top.addWidget(self.account,2)
@@ -53,7 +44,7 @@ class EmailDashboard(QDialog):
         self.local_search=QLineEdit();self.local_search.setPlaceholderText("Filter loaded messages");cl.addWidget(self.local_search)
         self.list=QListWidget();cl.addWidget(self.list,1);split.addWidget(center)
         detail=QWidget();dl=QVBoxLayout(detail)
-        self.title=QLabel("Select an email");self.title.setWordWrap(True);self.title.setTextFormat(Qt.TextFormat.PlainText);dl.addWidget(self.title)
+        self.title=QLabel("Select an email");self.title.setObjectName("panelTitle");self.title.setWordWrap(True);self.title.setTextFormat(Qt.TextFormat.PlainText);dl.addWidget(self.title)
         self.meta=QLabel("");self.meta.setWordWrap(True);self.meta.setTextFormat(Qt.TextFormat.PlainText);dl.addWidget(self.meta)
         self.body=QPlainTextEdit();self.body.setReadOnly(True);dl.addWidget(self.body,1)
         tools=QGridLayout();dl.addLayout(tools);self.actions=[]
@@ -62,7 +53,7 @@ class EmailDashboard(QDialog):
         self.ai_provider=QComboBox();self.ai_provider.addItems(["groq","gemini","xkiro","openrouter","ollama"])
         dl.addWidget(QLabel("AI provider (only used when you approve an analysis)"));dl.addWidget(self.ai_provider)
         self.analysis=QPlainTextEdit();self.analysis.setReadOnly(True);self.analysis.setPlaceholderText("AI summary, draft or risk analysis appears here.");dl.addWidget(self.analysis,1)
-        split.addWidget(detail);split.setSizes([170,350,570])
+        split.addWidget(detail);split.setSizes([155,285,490]);split.setChildrenCollapsible(False)
         self.status=QLabel("Ready");self.status.setWordWrap(True);self.status.setTextFormat(Qt.TextFormat.PlainText);root.addWidget(self.status)
         self.account.currentIndexChanged.connect(self.account_changed)
         self.filter.currentRowChanged.connect(self.render)
@@ -78,7 +69,8 @@ class EmailDashboard(QDialog):
 
     def open_dashboard(self):
         if self.closed:return
-        self.show();self.raise_();self.activateWindow()
+        self.show()
+        if self.isWindow():self.raise_();self.activateWindow()
         if self.busy:return
         previous=self.account.currentText()
         self.account.blockSignals(True);self.account.clear();self.account.addItems(intel.gmail_accounts())

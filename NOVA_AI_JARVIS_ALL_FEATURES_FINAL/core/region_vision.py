@@ -19,7 +19,7 @@ QLabel {color:#d9f8ff;font:13px 'Segoe UI'}
 QPushButton {background:#102b38;color:#b9f0ff;border:1px solid #315c6b;
 border-radius:7px;padding:8px;font:13px 'Segoe UI'}
 QPushButton:hover {background:#194353}
-QTextBrowser {background:#081019;color:#d9f8ff;border:1px solid #254656;
+QTextBrowser {background:#191a1c;color:#d9f8ff;border:1px solid #254656;
 border-radius:7px;padding:9px;font:14px 'Segoe UI'}
 """
 PROMPT = """Analyze ONLY the provided user-selected screenshot region. Determine what the user
@@ -198,7 +198,7 @@ class FloatingIcon(QPushButton):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFixedSize(48, 48)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setStyleSheet("QPushButton{background:#103342;color:#96f6ff;border:2px solid #3bb5cb;"
+        self.setStyleSheet("QPushButton{background:#292b2d;color:#e8e4dc;border:2px solid #9caf92;"
                            "border-radius:24px;font: bold 22px 'Segoe UI'}"
                            "QPushButton:hover{background:#1b5265}")
         self.setToolTip("NOVA Region Vision: click and drag over an area to analyze it. "

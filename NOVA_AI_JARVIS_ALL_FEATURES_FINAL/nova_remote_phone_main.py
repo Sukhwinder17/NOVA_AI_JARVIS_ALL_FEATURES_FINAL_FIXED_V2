@@ -350,7 +350,11 @@ class RemoteNova(main.NovaWindow):
         self.phone_output=""
         self.phone_requested=False;self.phone_serial="";self.phone_attempt=0
         self.phone_stage="";self.phone_scrcpy=None;self.phone_adb=None
-        bar=QToolBar("Phone",self);self.addToolBar(bar)
+        self.phone_hint.hide()
+        from PyQt6.QtWidgets import QGridLayout
+        bar=self.phone_controls
+        self.phone_button_grid=QGridLayout()
+        self.phone_button_grid.setSpacing(8)
         self.phone_button=QPushButton("CONNECT PHONE")
         self.phone_button.clicked.connect(self.open_phone_remote);bar.addWidget(self.phone_button)
         self.audio_settings=QSettings("NOVA","PhoneRemote")
@@ -372,7 +376,7 @@ class RemoteNova(main.NovaWindow):
         self.phone_key_timer=QTimer(self);self.phone_key_timer.setSingleShot(True)
         self.phone_key_timer.timeout.connect(self.abort_phone_key)
         self.phone_key_buttons=[]
-        for label,key,tip in [
+        for i,(label,key,tip) in enumerate([
             ("VOL -",25,"Decrease Android volume"),("VOL +",24,"Increase Android volume"),
             ("MUTE",164,"Toggle phone speaker mute"),
             ("BRIGHT -",220,"Decrease phone display brightness"),
@@ -381,29 +385,50 @@ class RemoteNova(main.NovaWindow):
             ("SCREEN ON",224,"Wake phone display; authentication remains required"),
             ("RECENTS",187,"Open recent Android applications"),
             ("HOME",3,"Return to Android home screen"),
-            ("BACK",4,"Go back in Android")]:
+            ("BACK",4,"Go back in Android")]):
             button=QPushButton(label);button.setToolTip(tip)
             button.clicked.connect(lambda checked=False,k=key:self.send_phone_key(k))
-            bar.addWidget(button);self.phone_key_buttons.append(button)
+            self.phone_button_grid.addWidget(button,i//3,i%3);self.phone_key_buttons.append(button)
+        bar.addLayout(self.phone_button_grid)
         self.update_phone_keys()
         from core.region_vision import RegionVision
         self.region_vision=RegionVision(self)
-        bar.addSeparator()
-        bar.addWidget(self.region_vision.make_toolbar_button())
+        self.region_controls.addWidget(self.region_vision.make_toolbar_button())
+        region_button=QPushButton("Select screen region")
+        region_button.clicked.connect(self.region_vision.begin)
+        self.region_controls.addWidget(region_button)
         self.email_dashboard = None
-        email_button = QPushButton("EMAIL INTELLIGENCE")
-        email_button.clicked.connect(self.open_email_dashboard)
-        bar.addWidget(email_button)
+        self.inbox_hint.hide()
+        self.inbox_content = self.page_layouts["inbox"]
+        self.inbox_content.takeAt(self.inbox_content.count()-1)
+        self.inbox_load = QPushButton("Open email intelligence")
+        self.inbox_load.clicked.connect(self.open_email_dashboard)
+        self.inbox_content.addWidget(self.inbox_load)
+        self.inbox_content.addStretch()
+        self.inbox_opened = False
         from PyQt6.QtWidgets import QApplication
         QApplication.instance().aboutToQuit.connect(self.stop_phone_remote)
 
+    def select_workspace(self,key):
+        super().select_workspace(key)
+        if key=="inbox" and hasattr(self,"inbox_opened") and not self.inbox_opened:
+            self.open_email_dashboard()
+
     def open_email_dashboard(self):
         try:
+            super().select_workspace("inbox")
             if self.email_dashboard is None:
                 from core.email_dashboard import EmailDashboard
-                self.email_dashboard = EmailDashboard(self)
+                self.email_dashboard = EmailDashboard(self.pages["inbox"])
+                self.email_dashboard.setWindowFlags(Qt.WindowType.Widget)
+                self.email_dashboard.setMinimumSize(0,0)
+                self.inbox_content.takeAt(self.inbox_content.count()-1)
+                self.inbox_content.addWidget(self.email_dashboard,1)
+                self.inbox_load.hide()
+            self.inbox_opened=True
             self.email_dashboard.open_dashboard()
         except Exception as exc:
+            self.inbox_opened=False
             QMessageBox.warning(self,"Email Intelligence",str(exc))
 
     def send(self):

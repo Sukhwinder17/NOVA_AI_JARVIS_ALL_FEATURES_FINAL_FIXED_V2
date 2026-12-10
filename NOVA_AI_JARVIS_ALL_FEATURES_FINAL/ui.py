@@ -15,6 +15,8 @@ from PyQt6.QtGui import QColor, QPainter, QPen, QBrush, QRadialGradient, QFont, 
 from PyQt6.QtWidgets import (
     QApplication,
     QMainWindow,
+    QStackedWidget,
+    QGridLayout,
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
@@ -412,235 +414,251 @@ class NovaWindow(QMainWindow):
         self.listening = False
         self._tts = None
 
-        self.setWindowTitle("NOVA AI")
-        self.resize(1420, 900)
-        self.setMinimumSize(1120, 720)
+        self.setWindowTitle("NOVA — Workspace")
+        self.resize(1340, 820)
+        self.setMinimumSize(980, 660)
         self.setStyleSheet(self.css())
-
         root = QWidget()
         root.setObjectName("root")
         self.setCentralWidget(root)
-        main = QVBoxLayout(root)
-        main.setContentsMargins(24, 18, 24, 20)
-        main.setSpacing(14)
+        shell = QHBoxLayout(root)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
 
-        # ---------------- HEADER ----------------
-        header = QHBoxLayout()
-        header.setSpacing(12)
-
-        brand_box = QVBoxLayout()
-        brand_box.setSpacing(0)
-        brand = QLabel("◉ NOVA AI")
+        # Stable navigation and a single active workspace.
+        nav = QFrame()
+        nav.setObjectName("navigation")
+        nav.setFixedWidth(208)
+        nl = QVBoxLayout(nav)
+        nl.setContentsMargins(13, 22, 13, 12)
+        nl.setSpacing(5)
+        brand = QLabel("nova.")
         brand.setObjectName("brand")
-        brand_box.addWidget(brand)
-        sub = QLabel("PERSONAL INTELLIGENCE  •  LOCAL CONTROL  •  LIVE ACTIONS")
+        nl.addWidget(brand)
+        sub = QLabel("PERSONAL WORKSPACE")
         sub.setObjectName("brandSub")
-        brand_box.addWidget(sub)
-        header.addLayout(brand_box)
-        header.addStretch()
-
+        nl.addWidget(sub)
+        nl.addSpacing(24)
+        self.nav_buttons = {}
+        self.pages = {}
+        self.page_layouts = {}
+        self.nav_layout = nl
+        shell.addWidget(nav)
+        workspace = QFrame()
+        workspace.setObjectName("workspace")
+        wl = QVBoxLayout(workspace)
+        wl.setContentsMargins(0, 0, 0, 0)
+        wl.setSpacing(0)
+        shell.addWidget(workspace, 1)
+        top = QFrame()
+        top.setObjectName("topHeader")
+        tl = QHBoxLayout(top)
+        tl.setContentsMargins(25, 13, 25, 13)
+        self.page_title = QLabel("Assistant")
+        self.page_title.setObjectName("panelTitle")
+        tl.addWidget(self.page_title)
+        tl.addStretch()
         self.status = QLabel("● READY")
         self.status.setObjectName("status")
-        header.addWidget(self.status)
-
+        tl.addWidget(self.status)
         self.provider = QComboBox()
-        self.provider.addItems(["AUTO", "GROQ", "GEMINI", "XKIRO"])
-        self.provider.setToolTip("AI provider used for conversation and tool decisions")
+        self.provider.addItems(["AUTO", "GROQ", "GEMINI", "XKIRO", "OPENROUTER", "OLLAMA"])
+        self.provider.setToolTip("AI provider for conversation and tool decisions")
         self.provider.setFixedWidth(132)
-        header.addWidget(self.provider)
-        main.addLayout(header)
+        tl.addWidget(self.provider)
+        wl.addWidget(top)
 
-        # ---------------- SMS SCHEDULE DASHBOARD ----------------
-        sms_dash = QFrame()
-        sms_dash.setObjectName("smsDashboard")
-        sd = QHBoxLayout(sms_dash)
-        sd.setContentsMargins(12, 8, 12, 8)
-        sd.setSpacing(10)
+        self.stack = QStackedWidget()
+        wl.addWidget(self.stack, 1)
+        for key, label in [("assistant","Assistant"),("phone","Phone"),("inbox","Inbox"),("files","Files & apps"),("vision","Screen & vision"),("messages","Messages"),("system","System"),("tools","Tools & developer"),("appearance","Appearance")]:
+            button = QPushButton(label)
+            button.setObjectName("navButton")
+            button.setCheckable(True)
+            button.clicked.connect(lambda checked=False,k=key:self.select_workspace(k))
+            nl.addWidget(button)
+            self.nav_buttons[key] = button
+            page = QWidget()
+            self.stack.addWidget(page)
+            self.pages[key] = page
+            layout = QVBoxLayout(page)
+            layout.setContentsMargins(25, 19, 25, 19)
+            layout.setSpacing(12)
+            self.page_layouts[key] = layout
+        nl.addStretch()
+        local = QLabel("Local desktop agent")
+        local.setObjectName("muted")
+        nl.addWidget(local)
 
-        dash_title = QLabel("⏰ SMS SCHEDULE")
-        dash_title.setObjectName("smsDashTitle")
-        dash_title.setFixedWidth(125)
-        sd.addWidget(dash_title)
-
-        self.sms_schedule_label = QLabel("No scheduled SMS")
-        self.sms_schedule_label.setObjectName("smsDashText")
-        self.sms_schedule_label.setWordWrap(False)
-        sd.addWidget(self.sms_schedule_label, 1)
-
-        refresh_sms = QPushButton("↻")
-        refresh_sms.setToolTip("Refresh scheduled SMS")
-        refresh_sms.setFixedWidth(34)
-        refresh_sms.clicked.connect(self.refresh_sms_dashboard)
-        sd.addWidget(refresh_sms)
-
-        main.addWidget(sms_dash)
-
-        # Refresh the small dashboard without blocking NOVA.
-        self.sms_dash_timer = QTimer(self)
-        self.sms_dash_timer.timeout.connect(self.refresh_sms_dashboard)
-        self.sms_dash_timer.start(2000)
-        self.refresh_sms_dashboard()
-
-        # ---------------- MAIN ----------------
-        content = QHBoxLayout()
-        content.setSpacing(16)
-        main.addLayout(content, 1)
-
-        # Left reactor panel.
-        left = QFrame()
-        left.setObjectName("reactorPanel")
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(12, 12, 12, 14)
-        ll.setSpacing(8)
-
-        reactor_title = QLabel("NOVA CORE")
-        reactor_title.setObjectName("panelTitle")
-        reactor_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ll.addWidget(reactor_title)
-
-        reactor_sub = QLabel("LOCAL DESKTOP AGENT")
-        reactor_sub.setObjectName("panelSub")
-        reactor_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ll.addWidget(reactor_sub)
-
-        self.sphere = RobotCore()
-        ll.addWidget(self.sphere, 1)
-        from core.spline_core import SplineCoreToggle
-        self.spline_core = SplineCoreToggle(self, ll, self.sphere)
-        ll.addWidget(self.spline_core.button)
-
+        footer = QFrame()
+        footer.setObjectName("bottomStatus")
+        fl = QHBoxLayout(footer)
+        fl.setContentsMargins(16, 5, 16, 5)
         self.activity = QLabel("SYSTEM READY")
         self.activity.setObjectName("activity")
-        self.activity.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ll.addWidget(self.activity)
+        fl.addWidget(self.activity, 1)
+        foot = QLabel("NOVA / Workspace")
+        foot.setObjectName("muted")
+        fl.addWidget(foot)
+        wl.addWidget(footer)
 
-        hints = QLabel(
-            "Find files  •  Open apps  •  Browser control\n"
-            "Messages  •  Screen vision  •  Voice  •  DataLens\n"
-            "Global vision: Ctrl+Shift+F8 (sends active window to Groq)"
-        )
-        hints.setObjectName("hints")
-        hints.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ll.addWidget(hints)
-        file_title = QLabel("FIND FILE NAMED")
-        file_title.setObjectName("panelTitle")
-        ll.addWidget(file_title)
-        file_row = QHBoxLayout()
-        self.file_query = QLineEdit()
-        self.file_query.setPlaceholderText("e.g. ai resume or pca step by step")
-        self.file_query.returnPressed.connect(self.search_sidebar_file)
-        file_row.addWidget(self.file_query, 1)
-        file_button = QPushButton("SEARCH")
-        file_button.clicked.connect(self.search_sidebar_file)
-        file_row.addWidget(file_button)
-        ll.addLayout(file_row)
-
-        app_title = QLabel("OPEN APPLICATION")
-        app_title.setObjectName("panelTitle")
-        ll.addWidget(app_title)
-        app_row = QHBoxLayout()
-        self.app_query = QComboBox()
-        self.app_query.setEditable(True)
-        self.app_query.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.app_query.addItems([
-            "Chrome", "Notepad", "Calculator", "VS Code", "File Explorer",
-            "Microsoft Word", "Excel", "PowerPoint", "Spotify", "Roblox",
-            "Blender", "Task Manager", "Windows Settings", "Paint",
-        ])
-        self.app_query.setCurrentIndex(-1)
-        self.app_query.lineEdit().setPlaceholderText("Type or select an application")
-        self.app_query.lineEdit().returnPressed.connect(self.launch_sidebar_app)
-        app_row.addWidget(self.app_query, 1)
-        app_button = QPushButton("OPEN")
-        app_button.clicked.connect(self.launch_sidebar_app)
-        app_row.addWidget(app_button)
-        ll.addLayout(app_row)
-        system_button = QPushButton("SYSTEM CONTROL")
-        system_button.clicked.connect(self.open_system_panel)
-        ll.addWidget(system_button)
-        content.addWidget(left, 44)
-
-        # Right conversation panel.
-        right = QFrame()
-        right.setObjectName("conversationPanel")
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(18, 16, 18, 16)
-        rl.setSpacing(10)
-
-        top = QHBoxLayout()
-        title = QLabel("CONVERSATION")
-        title.setObjectName("section")
-        top.addWidget(title)
-        top.addStretch()
-        live = QLabel("LIVE COMMAND CHANNEL")
-        live.setObjectName("liveLabel")
-        top.addWidget(live)
-        rl.addLayout(top)
-
+        # Conversation remains the same orchestrator-backed chat, with more room.
+        rl = self.page_layouts["assistant"]
+        title = QLabel("Your workspace")
+        title.setObjectName("pageHeading")
+        rl.addWidget(title)
+        desc = QLabel("Ask a question, find information, or instruct NOVA to perform a task.")
+        desc.setObjectName("muted")
+        desc.setWordWrap(True)
+        rl.addWidget(desc)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         holder = QWidget()
+        holder.setObjectName("chatCanvas")
         self.chat = QVBoxLayout(holder)
-        self.chat.setContentsMargins(2, 2, 4, 2)
+        self.chat.setContentsMargins(0, 8, 8, 8)
         self.chat.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self.chat.setSpacing(9)
+        self.chat.setSpacing(12)
         self.scroll.setWidget(holder)
         rl.addWidget(self.scroll, 1)
-
-        # Quick command strip.
-        quick_title = QLabel("QUICK COMMANDS")
-        quick_title.setObjectName("quickTitle")
-        rl.addWidget(quick_title)
-        chips = QHBoxLayout()
-        chips.setSpacing(7)
-        for label, command in [
-            ("FILES", "__focus_file_search__"),
-            ("YOUTUBE", "open youtube"),
-            ("DATALENS", "open datalens"),
-            ("WHATSAPP", "open whatsapp"),
-            ("VISION", "explain this screen"),
-            ("CHECK", "check nova features"),
-        ]:
-            chip = CommandChip(label, lambda checked=False, c=command: self.run_quick(c))
-            if label == "VISION":
-                chip.setToolTip("Minimize NOVA, then switch to your target app within 3 seconds. The active window screenshot is sent to Groq for analysis.")
-            chips.addWidget(chip)
-        rl.addLayout(chips)
-
-        # Composer.
-        row = QHBoxLayout()
-        row.setSpacing(8)
+        shortcuts = QHBoxLayout()
+        for label, command in [("Find files","__focus_file_search__"),("Check inbox","Check my emails"),("Analyze screen","explain this screen"),("DataLens","open datalens")]:
+            shortcuts.addWidget(CommandChip(label,lambda checked=False,c=command:self.run_quick(c)))
+        shortcuts.addStretch()
+        rl.addLayout(shortcuts)
+        composer = QFrame()
+        composer.setObjectName("composer")
+        cl = QVBoxLayout(composer)
+        cl.setContentsMargins(9,9,9,9)
         self.input = QLineEdit()
-        self.input.setPlaceholderText("Talk to NOVA — e.g.  open Blender  •  find my DataLens files  •  send hi to Sukhwinder")
+        self.input.setPlaceholderText("Ask or instruct NOVA...")
         self.input.returnPressed.connect(self.send)
-        row.addWidget(self.input, 1)
-
-        self.attach_btn = QPushButton("📎")
-        self.attach_btn.setObjectName("attachButton")
-        self.attach_btn.setToolTip("Attach a file from your PC to the current task")
+        cl.addWidget(self.input)
+        row = QHBoxLayout()
+        self.attach_btn = QPushButton("Attach file")
+        self.attach_btn.setToolTip("Attach a file from your PC")
         self.attach_btn.clicked.connect(self.select_attachment)
         row.addWidget(self.attach_btn)
-
-        self.listen = QPushButton("◉  LISTEN")
-        self.listen.setObjectName("listenButton")
+        self.listen = QPushButton("Listen")
         self.listen.clicked.connect(self.toggle_listen)
         row.addWidget(self.listen)
-
-        send = QPushButton("SEND  ↗")
+        row.addStretch()
+        send = QPushButton("Send")
         send.setObjectName("sendButton")
         send.clicked.connect(self.send)
         row.addWidget(send)
-        rl.addLayout(row)
-
-        self.quick = QLabel(
-            "CTRL+SPACE  push-to-talk   •   SAY “listen” / “stop listening”   •   “open 3” opens a file result   •   “check features” runs a safe health check"
-        )
+        cl.addLayout(row)
+        rl.addWidget(composer)
+        self.quick = QLabel("Enter to send  ·  Ctrl+Space voice  ·  Ctrl+Shift+F8 screen analysis")
         self.quick.setObjectName("quick")
+        self.quick.setWordWrap(True)
         rl.addWidget(self.quick)
 
-        content.addWidget(right, 56)
+        # Files and applications have their own workspace; no large robot.
+        ll = self.page_layouts["files"]
+        self.heading(ll,"Files & apps","Search the local computer or launch installed applications.")
+        section, sl = self.tool_section(ll,"Find a file")
+        file_row = QHBoxLayout()
+        self.file_query = QLineEdit()
+        self.file_query.setPlaceholderText("File name, e.g. project report")
+        self.file_query.returnPressed.connect(self.search_sidebar_file)
+        file_row.addWidget(self.file_query,1)
+        file_button = QPushButton("Search")
+        file_button.clicked.connect(self.search_sidebar_file)
+        file_row.addWidget(file_button)
+        sl.addLayout(file_row)
+        section, sl = self.tool_section(ll,"Open an application")
+        app_row = QHBoxLayout()
+        self.app_query = QComboBox()
+        self.app_query.setEditable(True)
+        self.app_query.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.app_query.addItems(["Chrome","Notepad","Calculator","VS Code","File Explorer","Microsoft Word","Excel","PowerPoint","Spotify","Roblox","Blender","Task Manager","Windows Settings","Paint"])
+        self.app_query.setCurrentIndex(-1)
+        self.app_query.lineEdit().setPlaceholderText("Choose or type an application")
+        self.app_query.lineEdit().returnPressed.connect(self.launch_sidebar_app)
+        app_row.addWidget(self.app_query,1)
+        app_button = QPushButton("Open")
+        app_button.clicked.connect(self.launch_sidebar_app)
+        app_row.addWidget(app_button)
+        sl.addLayout(app_row)
+        ll.addStretch()
+
+        vl = self.page_layouts["vision"]
+        self.heading(vl,"Screen & vision","Analyze a screen, camera or selected region. Image analysis uses your configured provider.")
+        _, controls = self.tool_section(vl,"Capture & analyze")
+        self.command_buttons(controls,[("Active window","explain this screen"),("Camera analysis","explain what my camera sees")])
+        note = QLabel("Active window: switch to your target application within three seconds.  Ctrl+Shift+F8 captures the active window; Ctrl+Shift+F9 selects a region.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        controls.addWidget(note)
+        self.region_controls = controls
+        vl.addStretch()
+
+        ml = self.page_layouts["messages"]
+        self.heading(ml,"Messages","Access communication actions and review scheduled SMS.")
+        _, sms = self.tool_section(ml,"Scheduled SMS")
+        self.sms_schedule_label = QLabel("No scheduled SMS")
+        self.sms_schedule_label.setWordWrap(True)
+        sms.addWidget(self.sms_schedule_label)
+        refresh_sms = QPushButton("Refresh schedule")
+        refresh_sms.clicked.connect(self.refresh_sms_dashboard)
+        sms.addWidget(refresh_sms)
+        self.sms_dash_timer = QTimer(self)
+        self.sms_dash_timer.timeout.connect(self.refresh_sms_dashboard)
+        self.sms_dash_timer.start(2000)
+        self.refresh_sms_dashboard()
+        _, mc = self.tool_section(ml,"Communication")
+        self.command_buttons(mc,[("Phone notifications","Show my phone notifications"),("Open WhatsApp","open whatsapp")])
+        ml.addStretch()
+
+        sysl = self.page_layouts["system"]
+        self.heading(sysl,"System","Manage your computer and inspect local system information.")
+        _, sc = self.tool_section(sysl,"Computer controls")
+        system_button = QPushButton("Open system control")
+        system_button.clicked.connect(self.open_system_panel)
+        sc.addWidget(system_button)
+        self.command_buttons(sc,[("System information","Show my system information"),("Disk space","Show available disk space"),("Task Manager","Open Task Manager"),("Windows settings","Open Windows Settings")])
+        sysl.addStretch()
+
+        tools = self.page_layouts["tools"]
+        self.heading(tools,"Tools & developer","Access NOVA's existing utilities. Results appear in Assistant.")
+        _, tc = self.tool_section(tools,"Work & research")
+        self.command_buttons(tc,[("DataLens","open datalens"),("YouTube","open youtube"),("Feature diagnostics","check nova features"),("Running applications","Show running applications")])
+        _, dc = self.tool_section(tools,"Developer commands")
+        hint = QLabel("Use Assistant for coding help, browser tasks, project changes, document processing and reminders. NOVA's existing intent router and action registry remain available.")
+        hint.setWordWrap(True)
+        hint.setObjectName("muted")
+        dc.addWidget(hint)
+        self.command_buttons(dc,[("Go to Assistant","__assistant__")])
+        tools.addStretch()
+
+        # Phone and Inbox are populated by the remote launcher, with a fallback.
+        self.heading(self.page_layouts["phone"],"Phone","Mirror and control your authorized Android device.")
+        self.phone_section, self.phone_controls = self.tool_section(self.page_layouts["phone"],"Device session")
+        self.phone_hint = QLabel("Use the phone-enabled NOVA launcher for remote controls.")
+        self.phone_hint.setWordWrap(True)
+        self.phone_controls.addWidget(self.phone_hint)
+        self.page_layouts["phone"].addStretch()
+        self.heading(self.page_layouts["inbox"],"Inbox","Read and organize authorized Gmail accounts.")
+        self.inbox_hint = QLabel("Use the phone-enabled NOVA launcher to access the full email workspace. You can also use Gmail commands in Assistant.")
+        self.inbox_hint.setWordWrap(True)
+        self.page_layouts["inbox"].addWidget(self.inbox_hint)
+        self.page_layouts["inbox"].addStretch()
+
+        al = self.page_layouts["appearance"]
+        self.heading(al,"Appearance","The workspace uses a neutral charcoal palette. Optional visual cores are kept here.")
+        _, visual = self.tool_section(al,"Optional visual preview")
+        self.sphere = RobotCore()
+        self.sphere.setMinimumSize(220,180)
+        self.sphere.setMaximumHeight(260)
+        self.sphere.timer.stop()
+        visual.addWidget(self.sphere,1)
+        from core.spline_core import SplineCoreToggle
+        self.spline_core = SplineCoreToggle(self,visual,self.sphere)
+        visual.addWidget(self.spline_core.button)
+        al.addStretch()
+        self.select_workspace("assistant")
 
         previous = load_history(24)
         if previous:
@@ -677,187 +695,53 @@ class NovaWindow(QMainWindow):
         self.show()
 
     def css(self):
-        return """
-        QMainWindow, QWidget#root {
-            background: #03070c;
-            color: #d9f8ff;
-            font-family: "Segoe UI";
-        }
-        #brand {
-            font-size: 27px;
-            font-weight: 750;
-            color: #c4fbff;
-            letter-spacing: 2px;
-        }
-        #brandSub {
-            color: #4c8498;
-            font-size: 9px;
-            letter-spacing: 1.8px;
-            margin-top: 2px;
-        }
-        #status {
-            color: #58ffbd;
-            font-size: 11px;
-            font-weight: 700;
-            letter-spacing: 1px;
-            padding: 8px 12px;
-            border: 1px solid #164d48;
-            border-radius: 12px;
-            background: #061714;
-        }
-        QComboBox {
-            background: #07131c;
-            border: 1px solid #1b5368;
-            border-radius: 10px;
-            padding: 8px 11px;
-            color: #aaf5ff;
-            font-size: 11px;
-            font-weight: 700;
-        }
-        QComboBox:hover { border-color: #27dfff; }
-        #reactorPanel, #conversationPanel {
-            background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #061019, stop:0.55 #050b12, stop:1 #07131b);
-            border: 1px solid #12394b;
-            border-radius: 24px;
-        }
-        #reactorPanel {
-            border-color: #104358;
-        }
-        #panelTitle {
-            color: #68eaff;
-            font-size: 11px;
-            font-weight: 800;
-            letter-spacing: 3px;
-        }
-        #panelSub {
-            color: #3c7186;
-            font-size: 8px;
-            letter-spacing: 2px;
-        }
-        #activity {
-            color: #68eaff;
-            font-size: 10px;
-            letter-spacing: 2px;
-            font-weight: 700;
-        }
-        #hints {
-            color: #476d7d;
-            font-size: 9px;
-            line-height: 1.7;
-        }
-        #section {
-            color: #67eaff;
-            font-size: 12px;
-            font-weight: 800;
-            letter-spacing: 2.4px;
-        }
-        #liveLabel {
-            color: #39788b;
-            font-size: 8px;
-            letter-spacing: 1.5px;
-            padding: 5px 9px;
-            border: 1px solid #123d4e;
-            border-radius: 8px;
-        }
-        #quickTitle {
-            color: #3e7e92;
-            font-size: 8px;
-            letter-spacing: 1.8px;
-            font-weight: 700;
-        }
-        #quick {
-            color: #3c6575;
-            font-size: 8px;
-            padding-left: 2px;
-        }
-        #smsDashboard {
-            background: #06151e;
-            border: 1px solid #123f51;
-            border-radius: 12px;
-            min-height: 34px;
-            max-height: 48px;
-        }
-        #smsDashTitle {
-            color: #5deaff;
-            font-size: 9px;
-            font-weight: 800;
-            letter-spacing: 1.5px;
-        }
-        #smsDashText {
-            color: #9bdce8;
-            font-size: 10px;
-        }
-        QScrollArea { background: transparent; border: none; }
-        QScrollBar:vertical {
-            width: 6px;
-            background: transparent;
-        }
-        QScrollBar::handle:vertical {
-            background: #174b60;
-            border-radius: 3px;
-            min-height: 35px;
-        }
-        #bubbleNova, #bubbleUser {
-            border-radius: 15px;
-            padding: 1px;
-        }
-        #bubbleNova {
-            background: #07131c;
-            border: 1px solid #123d50;
-        }
-        #bubbleUser {
-            background: #081a22;
-            border: 1px solid #145269;
-        }
-        #bubbleWho {
-            color: #54e8ff;
-            font-size: 8px;
-            font-weight: 800;
-            letter-spacing: 1.8px;
-        }
-        #bubbleBody {
-            color: #d6f6ff;
-            font-size: 12px;
-            line-height: 1.45;
-        }
-        QLineEdit {
-            background: #06131c;
-            border: 1px solid #155066;
-            border-radius: 14px;
-            padding: 12px 15px;
-            color: #e7fdff;
-            font-size: 13px;
-        }
-        QLineEdit:focus { border: 1px solid #20dfff; }
-        QPushButton {
-            background: #081b25;
-            border: 1px solid #164d62;
-            border-radius: 10px;
-            padding: 9px 11px;
-            color: #8feeff;
-            font-weight: 750;
-            font-size: 9px;
-            letter-spacing: 1px;
-        }
-        QPushButton:hover {
-            background: #0b2a39;
-            border-color: #26dfff;
-        }
-        QPushButton:pressed { background: #0c3b4e; }
-        #listenButton { min-width: 92px; }
-        #sendButton {
-            min-width: 92px;
-            background: #0b3141;
-            border-color: #1f8baa;
-            color: #bafaff;
-        }
-        #attachButton {
-            min-width: 36px;
-            font-size: 13px;
-            padding: 8px 10px;
-        }
-        #sendButton:hover { background: #0e465b; }
-        """
+        from core.workspace_style import STYLE
+        return STYLE
+
+    def heading(self, layout, title, description):
+        heading = QLabel(title)
+        heading.setObjectName("pageHeading")
+        layout.addWidget(heading)
+        text = QLabel(description)
+        text.setObjectName("muted")
+        text.setWordWrap(True)
+        layout.addWidget(text)
+
+    def tool_section(self, layout, title):
+        section = QFrame()
+        section.setObjectName("toolSection")
+        inner = QVBoxLayout(section)
+        inner.setContentsMargins(16,14,16,14)
+        inner.setSpacing(9)
+        label = QLabel(title)
+        label.setObjectName("panelTitle")
+        inner.addWidget(label)
+        layout.addWidget(section)
+        return section, inner
+
+    def command_buttons(self, layout, items):
+        grid = QGridLayout()
+        grid.setSpacing(8)
+        for i,(label,command) in enumerate(items):
+            button = QPushButton(label)
+            button.clicked.connect(lambda checked=False,c=command:self.run_quick(c))
+            grid.addWidget(button,i//2,i%2)
+        layout.addLayout(grid)
+
+    def select_workspace(self, key):
+        if key not in self.pages:
+            return
+        self.stack.setCurrentWidget(self.pages[key])
+        self.page_title.setText(self.nav_buttons[key].text())
+        for name, button in self.nav_buttons.items():
+            button.setChecked(name == key)
+        if hasattr(self,"sphere"):
+            if key=="appearance" and self.spline_core.view is None:
+                self.sphere.timer.start(33)
+            else:
+                if self.spline_core.view is not None and key!="appearance":
+                    self.spline_core.restore()
+                self.sphere.timer.stop()
 
     def add_message(self, who, text):
         bubble = ChatBubble(who, text)
@@ -973,6 +857,7 @@ class NovaWindow(QMainWindow):
         Worker(work).start()
 
     def on_vision_done(self, reply):
+        self.select_workspace("assistant")
         restore = self._vision_restore
         self._vision_busy = False
         self._vision_restore = None
@@ -998,8 +883,13 @@ class NovaWindow(QMainWindow):
 
     def run_quick(self, command):
         if command == '__focus_file_search__':
+            self.select_workspace("files")
             self.file_query.setFocus()
             self.file_query.selectAll()
+            return
+        self.select_workspace("assistant")
+        if command == "__assistant__":
+            self.input.setFocus()
             return
         self.input.setText(command)
         self.send()
@@ -1310,13 +1200,13 @@ class NovaWindow(QMainWindow):
             return
         self.listening = True
         self.sphere.set_expression("CURIOUS")
-        self.listen.setText("■  STOP")
+        self.listen.setText("Stop listening")
         self.set_state("LISTENING")
         Worker(self._record_once).start()
 
     def stop_listening(self):
         self.listening = False
-        self.listen.setText("◉  LISTEN")
+        self.listen.setText("Listen")
         self.set_state("READY")
 
     def _record_once(self):
@@ -1373,6 +1263,7 @@ class NovaWindow(QMainWindow):
             self.stop_listening()
 
     def on_voice_text(self, text):
+        self.select_workspace("assistant")
         self.stop_listening()
         self.input.setText(text)
         self.send()
