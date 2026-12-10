@@ -125,7 +125,7 @@ class RegionOverlay(QWidget):
         painter.fillRect(hint, QColor(7, 15, 23, 235))
         painter.setPen(QColor("#d9f8ff"))
         painter.drawText(hint.adjusted(10, 5, -10, -5),
-                         int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
+                         Qt.AlignmentFlag.AlignCenter.value | Qt.TextFlag.TextWordWrap.value,
                          "NOVA REGION VISION  |  Drag to select  |  Esc to cancel\n"
                          "Only the selected area is sent to configured Groq / Gemini vision APIs.")
         painter.end()
@@ -234,6 +234,11 @@ class FloatingIcon(QPushButton):
         self.press_point = None
         super().mouseReleaseEvent(event)
 
+class AnswerBrowser(QTextBrowser):
+    def loadResource(self, resource_type, name):
+        # A model reply is text, not permission to fetch remote or local resources.
+        return None
+
 class RegionVision(QObject):
     hotkey = pyqtSignal()
     completed = pyqtSignal(str, str)
@@ -267,7 +272,7 @@ class RegionVision(QObject):
         self.preview = QLabel()
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.preview)
-        self.answer = QTextBrowser()
+        self.answer = AnswerBrowser()
         self.answer.setOpenLinks(False)
         self.answer.setOpenExternalLinks(False)
         layout.addWidget(self.answer, 1)
