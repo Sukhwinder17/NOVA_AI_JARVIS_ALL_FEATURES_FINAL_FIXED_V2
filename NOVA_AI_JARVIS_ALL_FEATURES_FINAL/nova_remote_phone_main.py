@@ -330,12 +330,12 @@ class RemoteDialog(QDialog):
 class RemoteNova(main.NovaWindow):
     def __init__(self,orchestrator):
         super().__init__(orchestrator)
-        self.local_mirror=LocalDialog(self)
+        self.phone_remote=ScrcpyDialog(self)
         bar=QToolBar("Phone",self);self.addToolBar(bar)
-        button=QPushButton("CONNECT PHONE");button.clicked.connect(self.open_local_mirror);bar.addWidget(button)
-        if LOCAL_PAIRING_PROFILE.exists():QTimer.singleShot(600,self.open_local_mirror)
-    def open_local_mirror(self):
-        self.local_mirror.open_saved()
+        button=QPushButton("CONNECT PHONE");button.clicked.connect(self.open_phone_remote);bar.addWidget(button)
+    def open_phone_remote(self):
+        self.phone_remote.show();self.phone_remote.raise_();self.phone_remote.activateWindow()
+        self.phone_remote.one_click()
 if __name__=="__main__":
     main.NovaWindow=RemoteNova
     raise SystemExit(main.main())

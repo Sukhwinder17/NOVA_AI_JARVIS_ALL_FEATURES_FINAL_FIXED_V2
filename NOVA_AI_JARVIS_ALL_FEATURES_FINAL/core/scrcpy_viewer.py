@@ -23,7 +23,9 @@ def find_scrcpy():
     if shutil.which("scrcpy"):
         candidates.append(Path(shutil.which("scrcpy")))
     candidates += [ROOT / "tools" / "scrcpy" / "scrcpy.exe",
-                   local / "Microsoft" / "WinGet" / "Links" / "scrcpy.exe"]
+                   local / "Microsoft" / "WinGet" / "Links" / "scrcpy.exe",
+                   Path.home() / "Downloads" / "scrcpy-win64-v2.5" / "scrcpy-win64-v2.5" / "scrcpy.exe",
+                   Path.home() / "Downloads" / "scrcpy-win64-v2.5" / "scrcpy.exe"]
     packages = local / "Microsoft" / "WinGet" / "Packages"
     if packages.is_dir():
         for folder in packages.glob("Genymobile.scrcpy*"):
@@ -61,7 +63,7 @@ class ScrcpyDialog(QDialog):
     internet_requested = pyqtSignal(str)
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("NOVA | Fast Android Mirror")
+        self.setWindowTitle("NOVA | Phone Remote")
         self.resize(700, 650)
         layout = QVBoxLayout(self)
         title = QLabel("Live Android display — authorized scrcpy connection")
@@ -110,16 +112,13 @@ class ScrcpyDialog(QDialog):
         self.connect_button.clicked.connect(self.one_click)
         setup_row.addWidget(self.pair_button);setup_row.addWidget(self.connect_button)
         layout.addLayout(setup_row)
-        self.internet_button = QPushButton("Use NOVA hotspot viewer")
-        self.internet_button.clicked.connect(lambda: self.internet_requested.emit("Hotspot viewer selected"))
-        layout.addWidget(self.internet_button)
         self.mode_label = QLabel("Connection mode: Not connected")
         layout.addWidget(self.mode_label)
         self.mode_changed.connect(lambda mode: self.mode_label.setText("Connection mode: " + mode))
         guide = QLabel("Offline: use an authorized USB cable, trusted Wi-Fi, or a laptop hotspot. "
                        "No internet is needed for scrcpy. For a hotspot, turn it on in Windows and join it on Android first. "
                        "Airplane mode works over USB, or Wi-Fi if you turn it back on. "
-                       "The NOVA hotspot viewer is separately paired and does not require ADB.")
+                       "The connection must be explicitly authorized by Android.")
         guide.setWordWrap(True);layout.addWidget(guide)
         display_help = QLabel("In the separate live display window, use the mouse for normal touch interaction. "
                               "Right-click when the phone display is off to wake it. "
@@ -130,7 +129,16 @@ class ScrcpyDialog(QDialog):
         self.quality.addItem("Balanced • up to 60 FPS / 4 Mbps", ("1280", "60", "4M"))
         self.quality.addItem("Slow network • up to 30 FPS / 2 Mbps", ("800", "30", "2M"))
         self.quality.addItem("High quality • up to 60 FPS / 8 Mbps", ("1920", "60", "8M"))
+        self.quality.setCurrentIndex(2)
         layout.addWidget(self.quality)
+        self.audio = QComboBox()
+        self.audio.addItem("Audio on laptop (if supported)", True)
+        self.audio.addItem("Audio on phone", False)
+        self.audio.setCurrentIndex(0 if str(self.settings.value("audio_on_laptop", "true")).lower()=="true" else 1)
+        self.audio.currentIndexChanged.connect(lambda _index:self.settings.setValue("audio_on_laptop", "true" if self.audio.currentData() else "false"))
+        layout.addWidget(self.audio)
+        audio_hint=QLabel("Choose audio before starting the viewer. Stop and restart mirroring to change it. Android may restrict audio capture.")
+        audio_hint.setWordWrap(True);layout.addWidget(audio_hint)
         helptext = QLabel("Install once: winget install --exact Genymobile.scrcpy\n"
                           "Wireless: enable Wireless debugging on Android, pair with your computer, "
                           "then connect using the phone's displayed IP and port. "
@@ -162,6 +170,8 @@ class ScrcpyDialog(QDialog):
         self.devices.setEnabled(not running and not probing)
         self.pair_button.setEnabled(not running and not probing)
         self.connect_button.setEnabled(not running and not probing)
+        self.audio.setEnabled(not running and not probing)
+        self.quality.setEnabled(not running and not probing)
 
     def fallback(self, reason):
         self.auto_launch = False
@@ -331,9 +341,10 @@ class ScrcpyDialog(QDialog):
         self.player.setProcessEnvironment(env)
         self.player.setWorkingDirectory(str(self.scrcpy.parent))
         self.log.clear()
-        self.player.start(str(self.scrcpy), ["--serial", str(serial), "--max-size", size,
-                          "--max-fps", fps, "--video-bit-rate", bitrate, "--no-audio",
-                          "--window-title", "NOVA | Live Android Screen"])
+        args=["--serial", str(serial), "--max-size", size, "--max-fps", fps,
+              "--video-bit-rate", bitrate, "--window-title", "NOVA | Live Android Screen"]
+        if not self.audio.currentData():args.append("--no-audio")
+        self.player.start(str(self.scrcpy), args)
         self.sync_buttons()
 
     def player_log(self):
