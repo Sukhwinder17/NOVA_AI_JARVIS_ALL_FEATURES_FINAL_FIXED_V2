@@ -260,6 +260,9 @@ def search(query: str, limit: int = 500):
 
 def open_result(ref: str):
     ref = str(ref).strip()
+    numbered = re.fullmatch(r"(?:open\s+|file\s+|result\s+|#\s*)?(\d+)", ref, re.I)
+    if numbered:
+        ref = numbered.group(1)
 
     path = None
 

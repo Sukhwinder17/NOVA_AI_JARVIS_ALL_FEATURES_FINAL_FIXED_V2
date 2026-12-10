@@ -325,7 +325,7 @@ class TaskPlanner:
                     return f"Could not open {resolved}: {exc}", "local"
             elif self.orchestrator._last_files:
                 # Fallback to existing everything_file_finder action
-                return self.orchestrator._run("everything_file_finder", {"action": "open", "ref": t}), "local"
+                return self.orchestrator._run("everything_file_finder", {"action": "open", "ref": m_num.group(1) if m_num else t}), "local"
 
         # ----------------------------------------------------
         # 5. LEARNING REQUESTS ("I want to learn DSA", etc.)

@@ -83,7 +83,7 @@ def ask(provider: str, messages: list[dict], tools: list[dict], temperature: flo
     allowed = {
         'system': {'role', 'content', 'name'},
         'user': {'role', 'content', 'name'},
-        'assistant': {'role', 'content', 'name', 'tool_calls', 'function_call'},
+        'assistant': {'role', 'content', 'name', 'tool_calls', 'function_call', 'extra_content'},
         'tool': {'role', 'content', 'tool_call_id'},
         'function': {'role', 'content', 'name'},
     }
@@ -91,6 +91,11 @@ def ask(provider: str, messages: list[dict], tools: list[dict], temperature: flo
         {k: v for k, v in m.items() if k in allowed[m['role']]}
         for m in messages if isinstance(m, dict) and m.get('role') in allowed
     ]
+    if provider != 'gemini':
+        for message in messages:
+            message.pop('extra_content', None)
+            if message.get('tool_calls'):
+                message['tool_calls'] = [{k:v for k,v in call.items() if k!='extra_content'} for call in message['tool_calls']]
     resp=client.chat.completions.create(
         model=_model(provider), messages=messages, tools=tools or None,
         tool_choice='auto' if tools else None, temperature=temperature,
@@ -146,9 +151,24 @@ class LLMRouter:
                         if executed_tool:
                             return 'The action was attempted, but the provider returned no final text. Check the action result before retrying.', 'error'
                         raise RuntimeError('Provider returned an empty response.')
-                    messages.append({'role':'assistant','content':text or None,'tool_calls':[
-                        {'id':tc.id,'type':'function','function':{'name':tc.function.name,'arguments':tc.function.arguments}} for tc in tool_calls
-                    ]})
+                    calls=[]
+                    for tc in tool_calls:
+                        call={'id':tc.id,'type':'function','function':{'name':tc.function.name,'arguments':tc.function.arguments}}
+                        if provider == 'gemini':
+                            extra=getattr(tc,'extra_content',None)
+                            if extra is None and hasattr(tc,'model_dump'):
+                                extra=tc.model_dump(exclude_none=True).get('extra_content')
+                            if extra is not None:
+                                call['extra_content']=extra
+                        calls.append(call)
+                    assistant={'role':'assistant','content':text or None,'tool_calls':calls}
+                    if provider == 'gemini':
+                        extra=getattr(choice,'extra_content',None)
+                        if extra is None and hasattr(choice,'model_dump'):
+                            extra=choice.model_dump(exclude_none=True).get('extra_content')
+                        if extra is not None:
+                            assistant['extra_content']=extra
+                    messages.append(assistant)
                     for tc in tool_calls:
                         try: args=json.loads(tc.function.arguments or '{}')
                         except Exception: args={}

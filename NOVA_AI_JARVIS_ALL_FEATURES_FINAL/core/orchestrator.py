@@ -691,7 +691,17 @@ class NovaOrchestrator:
 
         mode = classify_intent(text, pending=bool(self.task_manager.get_task() or self.task_manager.pending_confirmation or self._pending_sms_schedule), attachment=bool(self.task_manager.last_attachment))
         self._log('Intent: ' + mode)
-        direct = self._direct(command_text(text)) if mode in ('action', 'continuation') else None
+        # Explicit vision questions already return a complete answer from the
+        # vision model; avoid a redundant second text-model tool round.
+        direct = None
+        request = command_text(text)
+        if mode == 'mixed' and re.match(r"^(?:explain|describe|analy[sz]e|inspect|what can you see|what is (?:visible|on)|what do you see|read)", request, re.I) and not re.search(r"\b(?:and then|then|and)\s+(?:save|send|email|open|launch|run|create|write|export|upload|download|attach|put|copy|install)\b", request, re.I):
+            if re.search(r"\b(?:my|the|this|through|on)\s+(?:(?:my|the|current|laptop)\s+)?(?:webcam|camera)\b", request, re.I):
+                direct = self._run("camera_vision", {"question": text})
+            elif re.search(r"\b(?:my|the|this)\s+(?:(?:current|laptop)\s+)?(?:screen|display)\b", request, re.I):
+                direct = self._run("screen_vision", {"question": text})
+        if direct is None and mode in ('action', 'continuation'):
+            direct = self._direct(request)
         if direct is not None:
             if direct == "__LISTEN__":
                 reply, used = "Listening.", "local"
