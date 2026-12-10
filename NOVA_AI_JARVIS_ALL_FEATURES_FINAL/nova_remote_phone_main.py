@@ -5,12 +5,12 @@ from urllib.request import Request, urlopen
 from urllib.parse import urlencode
 from urllib.error import HTTPError
 import win32crypt
-from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot, QTimer, Qt
+from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot, QTimer, Qt, QProcess, QProcessEnvironment
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QInputDialog, QComboBox, QHBoxLayout, QFileDialog, QSizePolicy
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QToolBar, QMessageBox, QPlainTextEdit
 import main
-from core.scrcpy_viewer import ScrcpyDialog
+from core.scrcpy_viewer import ScrcpyDialog, find_scrcpy, find_adb
 from core.local_mirror import LocalDialog, PROFILE as LOCAL_PAIRING_PROFILE
 
 HOST="https://nova-phone-connect.web.app/__/firebase/init.json"
@@ -330,12 +330,48 @@ class RemoteDialog(QDialog):
 class RemoteNova(main.NovaWindow):
     def __init__(self,orchestrator):
         super().__init__(orchestrator)
-        self.phone_remote=ScrcpyDialog(self)
+        self.phone_remote=QProcess(self)
+        self.phone_remote.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.phone_remote.readyReadStandardOutput.connect(self.phone_remote_output)
+        self.phone_remote.finished.connect(self.phone_remote_finished)
+        self.phone_remote.errorOccurred.connect(self.phone_remote_error)
+        self.phone_output=""
         bar=QToolBar("Phone",self);self.addToolBar(bar)
-        button=QPushButton("CONNECT PHONE");button.clicked.connect(self.open_phone_remote);bar.addWidget(button)
+        self.phone_button=QPushButton("CONNECT PHONE")
+        self.phone_button.clicked.connect(self.open_phone_remote);bar.addWidget(self.phone_button)
+        self.phone_remote.started.connect(lambda:self.phone_button.setText("PHONE VIEWER OPEN"))
     def open_phone_remote(self):
-        self.phone_remote.show();self.phone_remote.raise_();self.phone_remote.activateWindow()
-        self.phone_remote.one_click()
+        if self.phone_remote.state()!=QProcess.ProcessState.NotRunning:return
+        preferred=Path.home()/"Downloads"/"scrcpy-win64-v2.5"/"scrcpy-win64-v2.5"/"scrcpy.exe"
+        scrcpy=preferred if preferred.is_file() else find_scrcpy()
+        if not scrcpy:
+            QMessageBox.warning(self,"NOVA Phone Remote","scrcpy not found. Install it or set NOVA_SCRCPY to your scrcpy.exe path.");return
+        adb=find_adb(scrcpy)
+        if not adb:
+            QMessageBox.warning(self,"NOVA Phone Remote","ADB not found. Check the scrcpy installation.");return
+        env=QProcessEnvironment.systemEnvironment()
+        env.insert("ADB",adb)
+        self.phone_remote.setProcessEnvironment(env)
+        self.phone_remote.setWorkingDirectory(str(scrcpy.parent))
+        self.phone_output=""
+        self.phone_button.setText("CONNECTING...")
+        self.phone_button.setEnabled(False)
+        # Use the already-authorized device selected by upstream scrcpy.
+        # Audio forwarding is the default in scrcpy 2.5. No settings changes,
+        # unlock automation, or automatic relaunch after the window closes.
+        self.phone_remote.start(str(scrcpy),["-b","8M"])
+    def phone_remote_output(self):
+        chunk=bytes(self.phone_remote.readAllStandardOutput()).decode("utf-8","replace")
+        self.phone_output=(self.phone_output+chunk)[-4000:]
+    def phone_remote_finished(self,code,status):
+        self.phone_remote_output()
+        self.phone_button.setText("CONNECT PHONE");self.phone_button.setEnabled(True)
+        if code!=0 or status!=QProcess.ExitStatus.NormalExit:
+            QMessageBox.warning(self,"NOVA Phone Remote","scrcpy stopped. Check your authorized phone connection.\n\n"+self.phone_output[-2000:])
+    def phone_remote_error(self,error):
+        if error==QProcess.ProcessError.FailedToStart:
+            self.phone_button.setText("CONNECT PHONE");self.phone_button.setEnabled(True)
+            QMessageBox.warning(self,"NOVA Phone Remote",self.phone_remote.errorString())
 if __name__=="__main__":
     main.NovaWindow=RemoteNova
     raise SystemExit(main.main())
