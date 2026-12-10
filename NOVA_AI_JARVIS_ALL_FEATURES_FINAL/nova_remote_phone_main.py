@@ -390,10 +390,32 @@ class RemoteNova(main.NovaWindow):
         self.region_vision=RegionVision(self)
         bar.addSeparator()
         bar.addWidget(self.region_vision.make_toolbar_button())
+        self.email_dashboard = None
+        email_button = QPushButton("EMAIL INTELLIGENCE")
+        email_button.clicked.connect(self.open_email_dashboard)
+        bar.addWidget(email_button)
         from PyQt6.QtWidgets import QApplication
         QApplication.instance().aboutToQuit.connect(self.stop_phone_remote)
 
+    def open_email_dashboard(self):
+        try:
+            if self.email_dashboard is None:
+                from core.email_dashboard import EmailDashboard
+                self.email_dashboard = EmailDashboard(self)
+            self.email_dashboard.open_dashboard()
+        except Exception as exc:
+            QMessageBox.warning(self,"Email Intelligence",str(exc))
+
+    def send(self):
+        if self.input.text().strip().lower().rstrip(".!") in ("open email dashboard", "open email intelligence", "show email dashboard", "open gmail dashboard"):
+            self.input.clear()
+            self.open_email_dashboard()
+            return
+        return super().send()
+
     def closeEvent(self,event):
+        if self.email_dashboard is not None:
+            self.email_dashboard.shutdown()
         self.region_vision.shutdown()
         super().closeEvent(event)
     def update_phone_keys(self):
