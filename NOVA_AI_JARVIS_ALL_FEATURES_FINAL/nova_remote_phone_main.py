@@ -368,7 +368,16 @@ class RemoteNova(main.NovaWindow):
         self.phone_key_timer=QTimer(self);self.phone_key_timer.setSingleShot(True)
         self.phone_key_timer.timeout.connect(self.abort_phone_key)
         self.phone_key_buttons=[]
-        for label,key,tip in [("VOL -",25,"Decrease Android volume"),("VOL +",24,"Increase Android volume"),("SCREEN OFF",223,"Put phone to sleep; Android lock settings apply"),("SCREEN ON",224,"Wake phone display; authentication remains required")]:
+        for label,key,tip in [
+            ("VOL -",25,"Decrease Android volume"),("VOL +",24,"Increase Android volume"),
+            ("MUTE",164,"Toggle phone speaker mute"),
+            ("BRIGHT -",220,"Decrease phone display brightness"),
+            ("BRIGHT +",221,"Increase phone display brightness"),
+            ("SCREEN OFF",223,"Put phone to sleep; Android lock settings apply"),
+            ("SCREEN ON",224,"Wake phone display; authentication remains required"),
+            ("RECENTS",187,"Open recent Android applications"),
+            ("HOME",3,"Return to Android home screen"),
+            ("BACK",4,"Go back in Android")]:
             button=QPushButton(label);button.setToolTip(tip)
             button.clicked.connect(lambda checked=False,k=key:self.send_phone_key(k))
             bar.addWidget(button);self.phone_key_buttons.append(button)
@@ -381,7 +390,7 @@ class RemoteNova(main.NovaWindow):
                    and self.phone_key_process.state()==QProcess.ProcessState.NotRunning)
         for button in self.phone_key_buttons:button.setEnabled(available)
     def send_phone_key(self,key):
-        if key not in (24,25,223,224):return
+        if key not in (3,4,24,25,164,187,220,221,223,224):return
         if not self.phone_requested or not self.phone_serial or not self.phone_adb:return
         if self.audio_switch_pending or self.phone_remote.state()!=QProcess.ProcessState.Running:return
         if self.phone_key_process.state()!=QProcess.ProcessState.NotRunning:return
