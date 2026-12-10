@@ -10,7 +10,7 @@ from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QInputDialog, QComboBox, QHBoxLayout, QFileDialog, QSizePolicy
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QToolBar, QMessageBox, QPlainTextEdit
 import main
-from core.scrcpy_viewer import ScrcpyDialog, find_scrcpy, find_adb
+from core.scrcpy_viewer import ScrcpyDialog, find_scrcpy, find_adb, private_endpoint
 from core.local_mirror import LocalDialog, PROFILE as LOCAL_PAIRING_PROFILE
 
 HOST="https://nova-phone-connect.web.app/__/firebase/init.json"
@@ -328,6 +328,7 @@ class RemoteDialog(QDialog):
             self.run(lambda b:b.forget(),"forget")
 
 class RemoteNova(main.NovaWindow):
+    MAX_PHONE_RETRIES=5
     def __init__(self,orchestrator):
         super().__init__(orchestrator)
         self.phone_remote=QProcess(self)
@@ -335,43 +336,129 @@ class RemoteNova(main.NovaWindow):
         self.phone_remote.readyReadStandardOutput.connect(self.phone_remote_output)
         self.phone_remote.finished.connect(self.phone_remote_finished)
         self.phone_remote.errorOccurred.connect(self.phone_remote_error)
+        self.phone_remote.started.connect(self.phone_remote_started)
+        self.phone_probe=QProcess(self)
+        self.phone_probe.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.phone_probe.finished.connect(self.phone_probe_done)
+        self.phone_probe.errorOccurred.connect(self.phone_probe_error)
+        self.phone_retry=QTimer(self);self.phone_retry.setSingleShot(True)
+        self.phone_retry.timeout.connect(self.check_phone_devices)
+        self.phone_stable=QTimer(self);self.phone_stable.setSingleShot(True)
+        self.phone_stable.timeout.connect(self.reset_phone_retries)
+        self.phone_probe_timeout=QTimer(self);self.phone_probe_timeout.setSingleShot(True)
+        self.phone_probe_timeout.timeout.connect(self.abort_phone_probe)
         self.phone_output=""
+        self.phone_requested=False;self.phone_serial="";self.phone_attempt=0
+        self.phone_stage="";self.phone_scrcpy=None;self.phone_adb=None
         bar=QToolBar("Phone",self);self.addToolBar(bar)
         self.phone_button=QPushButton("CONNECT PHONE")
         self.phone_button.clicked.connect(self.open_phone_remote);bar.addWidget(self.phone_button)
-        self.phone_remote.started.connect(lambda:self.phone_button.setText("PHONE VIEWER OPEN"))
+        from PyQt6.QtWidgets import QApplication
+        QApplication.instance().aboutToQuit.connect(self.stop_phone_remote)
     def open_phone_remote(self):
-        if self.phone_remote.state()!=QProcess.ProcessState.NotRunning:return
+        if self.phone_requested:
+            self.stop_phone_remote();return
+        if self.phone_remote.state()!=QProcess.ProcessState.NotRunning or self.phone_probe.state()!=QProcess.ProcessState.NotRunning:return
         preferred=Path.home()/"Downloads"/"scrcpy-win64-v2.5"/"scrcpy-win64-v2.5"/"scrcpy.exe"
-        scrcpy=preferred if preferred.is_file() else find_scrcpy()
-        if not scrcpy:
+        self.phone_scrcpy=preferred if preferred.is_file() else find_scrcpy()
+        if not self.phone_scrcpy:
             QMessageBox.warning(self,"NOVA Phone Remote","scrcpy not found. Install it or set NOVA_SCRCPY to your scrcpy.exe path.");return
-        adb=find_adb(scrcpy)
-        if not adb:
-            QMessageBox.warning(self,"NOVA Phone Remote","ADB not found. Check the scrcpy installation.");return
+        self.phone_adb=find_adb(self.phone_scrcpy)
+        if not self.phone_adb:
+            QMessageBox.warning(self,"NOVA Phone Remote","ADB not found. Check your scrcpy installation.");return
         env=QProcessEnvironment.systemEnvironment()
-        env.insert("ADB",adb)
-        self.phone_remote.setProcessEnvironment(env)
-        self.phone_remote.setWorkingDirectory(str(scrcpy.parent))
-        self.phone_output=""
-        self.phone_button.setText("CONNECTING...")
-        self.phone_button.setEnabled(False)
-        # Use the already-authorized device selected by upstream scrcpy.
-        # Audio forwarding is the default in scrcpy 2.5. No settings changes,
-        # unlock automation, or automatic relaunch after the window closes.
-        self.phone_remote.start(str(scrcpy),["-b","8M"])
+        env.insert("ADB",self.phone_adb)
+        for process in (self.phone_remote,self.phone_probe):
+            process.setProcessEnvironment(env)
+            process.setWorkingDirectory(str(self.phone_scrcpy.parent))
+        self.phone_requested=True;self.phone_attempt=0;self.phone_serial=""
+        self.phone_button.setText("STOP PHONE")
+        self.phone_button.setToolTip("Connecting to your authorized phone. Click to stop.")
+        self.check_phone_devices()
+    def start_phone_probe(self,stage,args):
+        if not self.phone_requested:return
+        self.phone_stage=stage
+        self.phone_probe.start(self.phone_adb,args)
+        self.phone_probe_timeout.start(8000)
+    def check_phone_devices(self):
+        if not self.phone_requested:return
+        if self.phone_remote.state()!=QProcess.ProcessState.NotRunning or self.phone_probe.state()!=QProcess.ProcessState.NotRunning:return
+        self.phone_button.setToolTip("Checking authorized Android devices. Click to stop.")
+        self.start_phone_probe("devices",["devices"])
+    def phone_probe_done(self,code,status):
+        self.phone_probe_timeout.stop()
+        output=bytes(self.phone_probe.readAllStandardOutput()).decode("utf-8","replace")
+        if not self.phone_requested:return
+        if self.phone_stage=="connect":
+            self.start_phone_probe("verify",["devices"]);return
+        if code!=0 or status!=QProcess.ExitStatus.NormalExit:
+            self.schedule_phone_retry("ADB could not list authorized devices.");return
+        devices=[line.split()[0] for line in output.splitlines() if len(line.split())>=2 and line.split()[1]=="device"]
+        if not self.phone_serial:
+            if len(devices)!=1:
+                self.end_phone_session()
+                QMessageBox.warning(self,"NOVA Phone Remote","Connect exactly one previously authorized Android device, then click CONNECT PHONE.");return
+            self.phone_serial=devices[0]
+        if self.phone_serial in devices:
+            self.phone_output=""
+            self.phone_remote.start(str(self.phone_scrcpy),["--serial",self.phone_serial,"-b","8M"])
+            return
+        if self.phone_stage=="devices":
+            try: endpoint=private_endpoint(self.phone_serial)
+            except ValueError: endpoint=""
+            if endpoint:
+                # Reconnect only to the same previously authorized device, not arbitrary hosts.
+                self.start_phone_probe("connect",["connect",endpoint]);return
+        self.schedule_phone_retry("Previously authorized phone is not reachable.")
+    def phone_probe_error(self,error):
+        if error==QProcess.ProcessError.FailedToStart:
+            self.phone_probe_timeout.stop()
+            self.schedule_phone_retry("Could not start ADB.")
+    def abort_phone_probe(self):
+        if self.phone_probe.state()!=QProcess.ProcessState.NotRunning:self.phone_probe.kill()
+    def phone_remote_started(self):
+        if not self.phone_requested:
+            self.phone_remote.terminate();return
+        self.phone_button.setText("STOP PHONE")
+        self.phone_button.setToolTip("Viewer running. Click to stop mirroring and reconnection.")
+        self.phone_stable.start(30000)
+    def reset_phone_retries(self):
+        if self.phone_requested and self.phone_remote.state()==QProcess.ProcessState.Running:self.phone_attempt=0
     def phone_remote_output(self):
         chunk=bytes(self.phone_remote.readAllStandardOutput()).decode("utf-8","replace")
         self.phone_output=(self.phone_output+chunk)[-4000:]
     def phone_remote_finished(self,code,status):
+        self.phone_stable.stop()
         self.phone_remote_output()
-        self.phone_button.setText("CONNECT PHONE");self.phone_button.setEnabled(True)
-        if code!=0 or status!=QProcess.ExitStatus.NormalExit:
-            QMessageBox.warning(self,"NOVA Phone Remote","scrcpy stopped. Check your authorized phone connection.\n\n"+self.phone_output[-2000:])
+        if not self.phone_requested:return
+        text=self.phone_output.lower()
+        dropped=any(x in text for x in ("device disconnected","device offline","connection lost","connection reset","broken pipe","server disconnected","demuxer error"))
+        if code==0 and status==QProcess.ExitStatus.NormalExit and not dropped:
+            self.end_phone_session();return
+        self.schedule_phone_retry("Phone viewer disconnected.")
     def phone_remote_error(self,error):
         if error==QProcess.ProcessError.FailedToStart:
-            self.phone_button.setText("CONNECT PHONE");self.phone_button.setEnabled(True)
-            QMessageBox.warning(self,"NOVA Phone Remote",self.phone_remote.errorString())
+            self.phone_stable.stop()
+            self.schedule_phone_retry("Could not launch scrcpy.")
+    def schedule_phone_retry(self,reason):
+        if not self.phone_requested or self.phone_retry.isActive():return
+        if self.phone_attempt>=self.MAX_PHONE_RETRIES:
+            self.end_phone_session()
+            QMessageBox.warning(self,"NOVA Phone Remote",reason+" Automatic reconnect attempts exhausted. Check the hotspot and authorized ADB connection, then click CONNECT PHONE.\n\n"+self.phone_output[-1200:])
+            return
+        self.phone_attempt+=1
+        delay=min(10000,2000*self.phone_attempt)
+        self.phone_button.setText("STOP PHONE")
+        self.phone_button.setToolTip(f"Reconnecting in {delay//1000}s ({self.phone_attempt}/{self.MAX_PHONE_RETRIES}). Click to cancel.")
+        self.phone_retry.start(delay)
+    def end_phone_session(self):
+        self.phone_requested=False
+        self.phone_retry.stop();self.phone_stable.stop();self.phone_probe_timeout.stop()
+        self.phone_button.setText("CONNECT PHONE");self.phone_button.setToolTip("Start live phone viewer")
+    def stop_phone_remote(self):
+        self.end_phone_session()
+        for process in (self.phone_remote,self.phone_probe):
+            if process.state()!=QProcess.ProcessState.NotRunning:process.terminate()
 if __name__=="__main__":
     main.NovaWindow=RemoteNova
     raise SystemExit(main.main())
