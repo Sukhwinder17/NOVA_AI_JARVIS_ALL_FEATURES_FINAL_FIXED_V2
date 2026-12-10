@@ -386,8 +386,16 @@ class RemoteNova(main.NovaWindow):
             button.clicked.connect(lambda checked=False,k=key:self.send_phone_key(k))
             bar.addWidget(button);self.phone_key_buttons.append(button)
         self.update_phone_keys()
+        from core.region_vision import RegionVision
+        self.region_vision=RegionVision(self)
+        bar.addSeparator()
+        bar.addWidget(self.region_vision.make_toolbar_button())
         from PyQt6.QtWidgets import QApplication
         QApplication.instance().aboutToQuit.connect(self.stop_phone_remote)
+
+    def closeEvent(self,event):
+        self.region_vision.shutdown()
+        super().closeEvent(event)
     def update_phone_keys(self):
         available=(self.phone_requested and bool(self.phone_serial) and not self.audio_switch_pending
                    and self.phone_remote.state()==QProcess.ProcessState.Running
