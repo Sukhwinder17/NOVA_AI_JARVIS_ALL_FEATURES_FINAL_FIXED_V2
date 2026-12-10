@@ -1,0 +1,15 @@
+@import "tailwindcss";
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+}
+:root { --background:#0b0c0e; --foreground:#eee; --card:#111214; --card-foreground:#eee; --muted-foreground:#a1a1aa; --border:#28292d; font-family: "Segoe UI", Arial, sans-serif; color-scheme:dark; }
+* { box-sizing:border-box; }
+html, body, #root { margin:0; width:100%; height:100%; background:var(--background); color:var(--foreground); }
+.loader { width:22px; height:22px; border:2px solid #444; border-top-color:#eee; border-radius:50%; animation:spin .9s linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce) { .loader { animation:none; } }

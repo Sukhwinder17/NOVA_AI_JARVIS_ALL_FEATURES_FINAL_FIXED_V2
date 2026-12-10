@@ -505,6 +505,9 @@ class NovaWindow(QMainWindow):
 
         self.sphere = RobotCore()
         ll.addWidget(self.sphere, 1)
+        from core.spline_core import SplineCoreToggle
+        self.spline_core = SplineCoreToggle(self, ll, self.sphere)
+        ll.addWidget(self.spline_core.button)
 
         self.activity = QLabel("SYSTEM READY")
         self.activity.setObjectName("activity")
@@ -1057,6 +1060,7 @@ class NovaWindow(QMainWindow):
             self._tts.stop()
 
     def closeEvent(self, event):
+        self.spline_core.shutdown()
         try:
             if self._vision_hotkey is not None:
                 import keyboard

@@ -16,3 +16,8 @@ data/whatsapp/
 
 # Google account authorization tokens (never commit)
 data/gmail_tokens_v2/
+
+# Optional React 3D frontend build products
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
