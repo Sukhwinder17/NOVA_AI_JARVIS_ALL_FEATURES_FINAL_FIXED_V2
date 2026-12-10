@@ -356,11 +356,14 @@ class RemoteNova(main.NovaWindow):
         self.audio_settings=QSettings("NOVA","PhoneRemote")
         self.audio_on_laptop=self.audio_settings.value("audio_on_laptop",True,type=bool)
         self.audio_switch_pending=False
+        self.privacy_enabled=False
         self.audio_restart_timer=QTimer(self);self.audio_restart_timer.setSingleShot(True)
         self.audio_restart_timer.timeout.connect(self.finish_audio_stop)
         self.audio_button=QPushButton();bar.addWidget(self.audio_button)
         self.audio_button.clicked.connect(self.toggle_phone_audio)
         self.update_audio_button()
+        self.privacy_button=QPushButton("PRIVACY: OFF");bar.addWidget(self.privacy_button)
+        self.privacy_button.clicked.connect(self.toggle_phone_privacy)
         self.phone_key_process=QProcess(self)
         self.phone_key_process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.phone_key_process.finished.connect(self.phone_key_finished)
@@ -389,11 +392,28 @@ class RemoteNova(main.NovaWindow):
                    and self.phone_remote.state()==QProcess.ProcessState.Running
                    and self.phone_key_process.state()==QProcess.ProcessState.NotRunning)
         for button in self.phone_key_buttons:button.setEnabled(available)
+        self.privacy_button.setEnabled(available)
+        self.privacy_button.setText("PRIVACY: ON" if self.privacy_enabled else "PRIVACY: OFF")
+        self.privacy_button.setToolTip("Turn physical display off/on during this session. Does not disable local input or authentication.")
+    def toggle_phone_privacy(self):
+        if not self.phone_requested or not self.phone_serial or self.audio_switch_pending:return
+        if self.phone_remote.state()!=QProcess.ProcessState.Running:return
+        if not self.privacy_enabled:
+            answer=QMessageBox.question(self,"Display privacy","Turn off the physical phone display while keeping mirroring active? Local power controls and Android authentication remain available. You can restore the display using the phone power button or scrcpy Alt+Shift+O.")
+            if answer!=QMessageBox.StandardButton.Yes:return
+        self.privacy_enabled=not self.privacy_enabled
+        self.audio_switch_pending=True
+        self.phone_stable.stop();self.phone_retry.stop()
+        self.audio_restart_timer.start(2500)
+        self.update_audio_button();self.update_phone_keys()
+        self.phone_remote.terminate()
     def send_phone_key(self,key):
         if key not in (3,4,24,25,164,187,220,221,223,224):return
         if not self.phone_requested or not self.phone_serial or not self.phone_adb:return
         if self.audio_switch_pending or self.phone_remote.state()!=QProcess.ProcessState.Running:return
         if self.phone_key_process.state()!=QProcess.ProcessState.NotRunning:return
+        if key==224 and self.privacy_enabled:
+            self.toggle_phone_privacy();return
         self.phone_key_process.setProcessEnvironment(self.phone_remote.processEnvironment())
         self.phone_key_process.setWorkingDirectory(str(self.phone_scrcpy.parent))
         self.phone_key_process.start(self.phone_adb,["-s",self.phone_serial,"shell","input","keyevent",str(key)])
@@ -443,6 +463,7 @@ class RemoteNova(main.NovaWindow):
             process.setProcessEnvironment(env)
             process.setWorkingDirectory(str(self.phone_scrcpy.parent))
         self.phone_requested=True;self.phone_attempt=0;self.phone_serial=""
+        self.privacy_enabled=False;self.update_phone_keys()
         self.phone_button.setText("STOP PHONE")
         self.phone_button.setToolTip("Connecting to your authorized phone. Click to stop.")
         self.check_phone_devices()
@@ -474,6 +495,7 @@ class RemoteNova(main.NovaWindow):
             self.phone_output=""
             args=["--serial",self.phone_serial,"-b","8M"]
             if not self.audio_on_laptop:args.append("--no-audio")
+            if self.privacy_enabled:args.append("--turn-screen-off")
             self.phone_remote.start(str(self.phone_scrcpy),args)
             return
         if self.phone_stage=="devices":
@@ -506,9 +528,10 @@ class RemoteNova(main.NovaWindow):
         if self.audio_switch_pending:
             self.audio_restart_timer.stop();self.audio_switch_pending=False;self.update_audio_button()
             if self.phone_requested:
-                self.phone_button.setToolTip("Switching audio output; reopening the authorized phone viewer.")
+                self.phone_button.setToolTip("Applying viewer settings; reopening the authorized phone viewer.")
                 self.phone_retry.start(1000)
             return
+        self.privacy_enabled=False;self.update_phone_keys()
         if not self.phone_requested:return
         text=self.phone_output.lower()
         dropped=any(x in text for x in ("device disconnected","device offline","connection lost","connection reset","broken pipe","server disconnected","demuxer error"))
@@ -517,12 +540,15 @@ class RemoteNova(main.NovaWindow):
         self.schedule_phone_retry("Phone viewer disconnected.")
     def phone_remote_error(self,error):
         if error==QProcess.ProcessError.FailedToStart:
+            self.privacy_enabled=False
             self.phone_stable.stop()
             if self.audio_switch_pending:
                 self.audio_restart_timer.stop();self.audio_switch_pending=False;self.update_audio_button()
+            self.update_phone_keys()
             self.schedule_phone_retry("Could not launch scrcpy.")
     def schedule_phone_retry(self,reason):
         if not self.phone_requested or self.phone_retry.isActive():return
+        self.privacy_enabled=False;self.update_phone_keys()
         if self.phone_attempt>=self.MAX_PHONE_RETRIES:
             self.end_phone_session()
             QMessageBox.warning(self,"NOVA Phone Remote",reason+" Automatic reconnect attempts exhausted. Check the hotspot and authorized ADB connection, then click CONNECT PHONE.\n\n"+self.phone_output[-1200:])
@@ -533,7 +559,7 @@ class RemoteNova(main.NovaWindow):
         self.phone_button.setToolTip(f"Reconnecting in {delay//1000}s ({self.phone_attempt}/{self.MAX_PHONE_RETRIES}). Click to cancel.")
         self.phone_retry.start(delay)
     def end_phone_session(self):
-        self.phone_requested=False
+        self.phone_requested=False;self.privacy_enabled=False
         self.phone_key_timer.stop();self.abort_phone_key();self.update_phone_keys()
         self.audio_restart_timer.stop();self.audio_switch_pending=False;self.update_audio_button()
         self.phone_retry.stop();self.phone_stable.stop();self.phone_probe_timeout.stop()
