@@ -638,24 +638,26 @@ class RemoteNova(main.NovaWindow):
             self.phone_memory.setValue("serial",self.phone_serial)
             name=service_name(self.phone_serial)
             if name:self.phone_memory.setValue("service",name)
-            for candidate in (self.phone_serial,self.phone_pending_endpoint):
-                try:endpoint=private_endpoint(candidate)
-                except ValueError:continue
-                self.phone_memory.setValue("endpoint",endpoint)
-                self.phone_endpoint.setText(endpoint)
-                break
+            try:
+                endpoint=private_endpoint(self.phone_serial)
+            except ValueError:
+                endpoint=""
+            if endpoint:
+                self.remember_phone_endpoint(endpoint)
             self.phone_memory.sync()
             self.phone_pending_endpoint=""
-            if self.restore_display_pending and not self.privacy_enabled:
-                self.restore_display_pending=False
-                self.start_phone_probe("restore_display",["-s",self.phone_serial,"shell","input keyevent 223; sleep 1; input keyevent 224"])
-                return
-            self.phone_output=""
-            args=["--serial",self.phone_serial,"-b","8M"]
-            if not self.audio_on_laptop:args.append("--no-audio")
-            if self.privacy_enabled:args.append("--turn-screen-off")
-            self.phone_connection_status.setText("Authorized phone verified. Opening screen...")
-            self.phone_remote.start(str(self.phone_scrcpy),args)
+            if name and not endpoint:
+                # An ADB mDNS transport may expose a service name instead of IP:port.
+                # Resolve only the verified service; do not guess the port.
+                self.start_phone_probe("remember_address",["mdns","services"]);return
+            self.launch_verified_phone()
+            return
+        if stage=="remember_address":
+            services=discovered_services(output) if success else []
+            current=service_name(self.phone_serial)
+            endpoints=list(dict.fromkeys(address for name,address in services if name==current))
+            if len(endpoints)==1:self.remember_phone_endpoint(endpoints[0])
+            self.launch_verified_phone()
             return
         if stage=="discover":
             services=discovered_services(output) if success else []
@@ -694,9 +696,29 @@ class RemoteNova(main.NovaWindow):
             self.phone_connection_status.setText("No authorized phone found. Enable Wireless debugging on Android and use Connect address with the displayed IP:port. If pairing was revoked, pair again using Android's normal pairing code.")
             return
         self.schedule_phone_retry("Remembered phone not reachable. Check hotspot, debugging or updated address.")
+    def remember_phone_endpoint(self,endpoint):
+        self.phone_memory.setValue("endpoint",endpoint)
+        self.phone_memory.sync()
+        self.phone_endpoint.setText(endpoint)
+
+    def launch_verified_phone(self):
+        if not self.phone_requested or not self.phone_serial:return
+        if self.restore_display_pending and not self.privacy_enabled:
+            self.restore_display_pending=False
+            self.start_phone_probe("restore_display",["-s",self.phone_serial,"shell","input keyevent 223; sleep 1; input keyevent 224"])
+            return
+        self.phone_output=""
+        args=["--serial",self.phone_serial,"-b","8M"]
+        if not self.audio_on_laptop:args.append("--no-audio")
+        if self.privacy_enabled:args.append("--turn-screen-off")
+        self.phone_connection_status.setText("Authorized phone verified. Opening screen...")
+        self.phone_remote.start(str(self.phone_scrcpy),args)
+
     def phone_probe_error(self,error):
         if error==QProcess.ProcessError.FailedToStart:
             self.phone_probe_timeout.stop()
+            if self.phone_stage=="remember_address":
+                self.launch_verified_phone();return
             self.schedule_phone_retry("Could not start ADB.")
     def abort_phone_probe(self):
         if self.phone_probe.state()!=QProcess.ProcessState.NotRunning:self.phone_probe.kill()
