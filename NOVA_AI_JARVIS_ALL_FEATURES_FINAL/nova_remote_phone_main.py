@@ -351,7 +351,32 @@ class RemoteNova(main.NovaWindow):
         self.phone_requested=False;self.phone_serial="";self.phone_attempt=0
         self.phone_stage="";self.phone_scrcpy=None;self.phone_adb=None
         self.phone_hint.hide()
-        from PyQt6.QtWidgets import QGridLayout
+        from PyQt6.QtWidgets import QGridLayout, QCheckBox
+        self.phone_memory=QSettings("NOVA","RememberedPhone")
+        self.phone_candidate=""
+        self.phone_manual_endpoint=""
+        self.phone_pending_endpoint=""
+        self.phone_identity=""
+        self.phone_auto=QCheckBox("Automatically reconnect my remembered phone while NOVA is running")
+        self.phone_auto.setChecked(self.phone_memory.value("auto",False,type=bool))
+        self.phone_auto.toggled.connect(self.phone_auto_changed)
+        self.phone_connection_status=QLabel("Remembered phone available." if self.saved_phone()["identity"] else "Connect your phone once to remember it.")
+        self.phone_connection_status.setWordWrap(True)
+        self.phone_controls.addWidget(self.phone_connection_status)
+        self.phone_controls.addWidget(self.phone_auto)
+        address_row=QHBoxLayout()
+        self.phone_endpoint=QLineEdit()
+        self.phone_endpoint.setPlaceholderText("Wireless debugging IP:port (first connection or changed address)")
+        previous=self.saved_phone()["endpoint"] or str(QSettings("NOVA","FastMirror").value("endpoint",""))
+        self.phone_endpoint.setText(previous)
+        address_row.addWidget(self.phone_endpoint,1)
+        address_button=QPushButton("Connect address")
+        address_button.clicked.connect(self.connect_phone_address)
+        address_row.addWidget(address_button)
+        self.phone_controls.addLayout(address_row)
+        forget_button=QPushButton("Forget remembered phone")
+        forget_button.clicked.connect(self.forget_phone)
+        self.phone_controls.addWidget(forget_button)
         bar=self.phone_controls
         self.phone_button_grid=QGridLayout()
         self.phone_button_grid.setSpacing(8)
@@ -408,6 +433,43 @@ class RemoteNova(main.NovaWindow):
         self.inbox_opened = False
         from PyQt6.QtWidgets import QApplication
         QApplication.instance().aboutToQuit.connect(self.stop_phone_remote)
+        QTimer.singleShot(1000,self.auto_start_phone)
+
+    def saved_phone(self):
+        return {key:str(self.phone_memory.value(key,"") or "") for key in ("identity","serial","endpoint","service")}
+
+    def auto_start_phone(self):
+        if self.phone_auto.isChecked() and self.saved_phone()["identity"] and not self.phone_requested:
+            self.begin_phone_session()
+
+    def phone_auto_changed(self,enabled):
+        self.phone_memory.setValue("auto",enabled)
+        if enabled and self.saved_phone()["identity"] and not self.phone_requested:
+            self.auto_start_phone()
+        elif not enabled and self.phone_requested and self.phone_remote.state()==QProcess.ProcessState.NotRunning:
+            self.stop_phone_remote()
+
+    def forget_phone(self):
+        if QMessageBox.question(self,"Forget phone","Stop mirroring and remove NOVA's remembered device/address? Android's existing ADB authorization is not revoked.")!=QMessageBox.StandardButton.Yes:
+            return
+        self.phone_auto.setChecked(False)
+        self.stop_phone_remote()
+        for key in ("identity","serial","endpoint","service"):
+            self.phone_memory.remove(key)
+        self.phone_memory.sync()
+        self.phone_endpoint.clear()
+        self.phone_connection_status.setText("No remembered phone. Connect your authorized device once.")
+
+    def connect_phone_address(self):
+        if self.phone_requested or self.phone_probe.state()!=QProcess.ProcessState.NotRunning or self.phone_remote.state()!=QProcess.ProcessState.NotRunning:
+            self.phone_connection_status.setText("Stop the current phone session before changing the address.")
+            return
+        try:
+            endpoint=private_endpoint(self.phone_endpoint.text())
+        except ValueError as exc:
+            self.phone_connection_status.setText(str(exc))
+            return
+        self.begin_phone_session(endpoint)
 
     def select_workspace(self,key):
         super().select_workspace(key)
@@ -505,8 +567,13 @@ class RemoteNova(main.NovaWindow):
         if self.phone_remote.state()!=QProcess.ProcessState.NotRunning:self.phone_remote.kill()
     def open_phone_remote(self):
         if self.phone_requested:
-            self.stop_phone_remote();return
-        if self.phone_remote.state()!=QProcess.ProcessState.NotRunning or self.phone_probe.state()!=QProcess.ProcessState.NotRunning:return
+            self.phone_auto.setChecked(False)
+            self.stop_phone_remote()
+            return
+        self.begin_phone_session()
+
+    def begin_phone_session(self,endpoint=""):
+        if self.phone_requested or self.phone_remote.state()!=QProcess.ProcessState.NotRunning or self.phone_probe.state()!=QProcess.ProcessState.NotRunning:return
         preferred=Path.home()/"Downloads"/"scrcpy-win64-v2.5"/"scrcpy-win64-v2.5"/"scrcpy.exe"
         self.phone_scrcpy=preferred if preferred.is_file() else find_scrcpy()
         if not self.phone_scrcpy:
@@ -520,10 +587,17 @@ class RemoteNova(main.NovaWindow):
             process.setProcessEnvironment(env)
             process.setWorkingDirectory(str(self.phone_scrcpy.parent))
         self.phone_requested=True;self.phone_attempt=0;self.phone_serial=""
+        self.phone_candidate="";self.phone_manual_endpoint=endpoint;self.phone_pending_endpoint=""
+        self.phone_identity=self.saved_phone()["identity"]
         self.privacy_enabled=False;self.restore_display_pending=False;self.update_phone_keys()
         self.phone_button.setText("STOP PHONE")
         self.phone_button.setToolTip("Connecting to your authorized phone. Click to stop.")
-        self.check_phone_devices()
+        self.phone_connection_status.setText("Looking for authorized Android device...")
+        if endpoint:
+            self.phone_pending_endpoint=endpoint
+            self.start_phone_probe("connect",["connect",endpoint])
+        else:
+            self.check_phone_devices()
     def start_phone_probe(self,stage,args):
         if not self.phone_requested:return
         self.phone_stage=stage
@@ -538,43 +612,88 @@ class RemoteNova(main.NovaWindow):
         self.phone_probe_timeout.stop()
         output=bytes(self.phone_probe.readAllStandardOutput()).decode("utf-8","replace")
         if not self.phone_requested:return
-        if self.phone_stage=="connect":
+        from core.phone_reconnect import device_list, discovered_services, select_service, serial_candidates, parse_identity, service_name
+        stage=self.phone_stage
+        success=code==0 and status==QProcess.ExitStatus.NormalExit
+        saved=self.saved_phone()
+        if stage=="connect":
+            # ADB exit status alone is not evidence of a successful connection.
             self.start_phone_probe("verify",["devices"]);return
-        if self.phone_stage=="restore_display":
-            if code!=0 or status!=QProcess.ExitStatus.NormalExit:
+        if stage=="restore_display":
+            if not success:
                 self.statusBar().showMessage("Display restoration failed. Use the phone power button or Alt+Shift+O in scrcpy.",10000)
-            else:
-                self.statusBar().showMessage("Display wake requested. Use the normal Android lock screen if required.",8000)
             self.start_phone_probe("verify",["devices"]);return
-        if code!=0 or status!=QProcess.ExitStatus.NormalExit:
-            self.schedule_phone_retry("ADB could not list authorized devices.");return
-        devices=[line.split()[0] for line in output.splitlines() if len(line.split())>=2 and line.split()[1]=="device"]
-        if not self.phone_serial:
-            if len(devices)!=1:
+        if stage=="identity":
+            identity=parse_identity(output) if success else ""
+            if not identity or (saved["identity"] and identity!=saved["identity"]) or (self.phone_identity and identity!=self.phone_identity):
                 self.end_phone_session()
-                QMessageBox.warning(self,"NOVA Phone Remote","Connect exactly one previously authorized Android device, then click CONNECT PHONE.");return
-            self.phone_serial=devices[0]
-        if self.phone_serial in devices:
+                self.phone_auto.setChecked(False)
+                self.phone_connection_status.setText("Device identity could not be verified. No screen session opened. Check the address, or forget the remembered phone to enroll a different device.")
+                return
+            self.phone_identity=identity
+            self.phone_serial=self.phone_candidate
+            self.phone_manual_endpoint=""
+            # Remember only an authorized device whose stable hardware serial was read.
+            self.phone_memory.setValue("identity",identity)
+            self.phone_memory.setValue("serial",self.phone_serial)
+            name=service_name(self.phone_serial)
+            if name:self.phone_memory.setValue("service",name)
+            for candidate in (self.phone_serial,self.phone_pending_endpoint):
+                try:endpoint=private_endpoint(candidate)
+                except ValueError:continue
+                self.phone_memory.setValue("endpoint",endpoint)
+                self.phone_endpoint.setText(endpoint)
+                break
+            self.phone_memory.sync()
+            self.phone_pending_endpoint=""
             if self.restore_display_pending and not self.privacy_enabled:
-                # The old scrcpy session has exited. Cycle ordinary display sleep/wake
-                # on the same authorized device; Android authentication is unchanged.
                 self.restore_display_pending=False
-                self.phone_button.setToolTip("Restoring the physical phone display.")
                 self.start_phone_probe("restore_display",["-s",self.phone_serial,"shell","input keyevent 223; sleep 1; input keyevent 224"])
                 return
             self.phone_output=""
             args=["--serial",self.phone_serial,"-b","8M"]
             if not self.audio_on_laptop:args.append("--no-audio")
             if self.privacy_enabled:args.append("--turn-screen-off")
+            self.phone_connection_status.setText("Authorized phone verified. Opening screen...")
             self.phone_remote.start(str(self.phone_scrcpy),args)
             return
-        if self.phone_stage=="devices":
-            try: endpoint=private_endpoint(self.phone_serial)
-            except ValueError: endpoint=""
+        if stage=="discover":
+            services=discovered_services(output) if success else []
+            endpoint=select_service(services,saved["identity"],saved["service"],saved["endpoint"])
             if endpoint:
-                # Reconnect only to the same previously authorized device, not arbitrary hosts.
-                self.start_phone_probe("connect",["connect",endpoint]);return
-        self.schedule_phone_retry("Previously authorized phone is not reachable.")
+                self.phone_pending_endpoint=endpoint
+            else:
+                try:self.phone_pending_endpoint=private_endpoint(saved["endpoint"])
+                except ValueError:self.phone_pending_endpoint=""
+            if self.phone_pending_endpoint:
+                self.phone_connection_status.setText("Trying remembered phone's local debugging address...")
+                self.start_phone_probe("connect",["connect",self.phone_pending_endpoint]);return
+            self.schedule_phone_retry("Waiting for remembered phone's wireless debugging service.");return
+        if not success:
+            self.schedule_phone_retry("ADB could not list authorized devices.");return
+        devices=device_list(output)
+        preferred=serial_candidates(devices,saved,self.phone_pending_endpoint or self.phone_manual_endpoint)
+        if preferred:
+            self.phone_candidate=preferred[0]
+        elif not saved["identity"] and not self.phone_manual_endpoint and not self.phone_pending_endpoint and devices:
+            if len(devices)==1:
+                self.phone_candidate=devices[0]
+            else:
+                selected,ok=QInputDialog.getItem(self,"Choose your phone","Select the authorized Android device to remember:",devices,0,False)
+                if not ok:
+                    self.end_phone_session();return
+                self.phone_candidate=selected
+        else:
+            self.phone_candidate=""
+        if self.phone_candidate:
+            self.start_phone_probe("identity",["-s",self.phone_candidate,"shell","getprop","ro.serialno"]);return
+        if stage=="devices" and saved["identity"]:
+            self.start_phone_probe("discover",["mdns","services"]);return
+        if not saved["identity"]:
+            self.end_phone_session()
+            self.phone_connection_status.setText("No authorized phone found. Enable Wireless debugging on Android and use Connect address with the displayed IP:port. If pairing was revoked, pair again using Android's normal pairing code.")
+            return
+        self.schedule_phone_retry("Remembered phone not reachable. Check hotspot, debugging or updated address.")
     def phone_probe_error(self,error):
         if error==QProcess.ProcessError.FailedToStart:
             self.phone_probe_timeout.stop()
@@ -585,7 +704,8 @@ class RemoteNova(main.NovaWindow):
         if not self.phone_requested or self.audio_switch_pending:
             self.phone_remote.terminate();return
         self.phone_button.setText("STOP PHONE")
-        self.phone_button.setToolTip("Viewer running. Click to stop mirroring and reconnection.")
+        self.phone_button.setToolTip("Viewer running. Click to stop mirroring and automatic reconnect.")
+        self.phone_connection_status.setText("Connected / remembered phone verified")
         self.phone_stable.start(30000);self.update_phone_keys()
     def reset_phone_retries(self):
         if self.phone_requested and self.phone_remote.state()==QProcess.ProcessState.Running:self.phone_attempt=0
@@ -606,6 +726,8 @@ class RemoteNova(main.NovaWindow):
         text=self.phone_output.lower()
         dropped=any(x in text for x in ("device disconnected","device offline","connection lost","connection reset","broken pipe","server disconnected","demuxer error"))
         if code==0 and status==QProcess.ExitStatus.NormalExit and not dropped:
+            # A clean close of the viewer is an intentional stop, not permission to reopen it.
+            self.phone_auto.setChecked(False)
             self.end_phone_session();return
         self.schedule_phone_retry("Phone viewer disconnected.")
     def phone_remote_error(self,error):
@@ -619,14 +741,15 @@ class RemoteNova(main.NovaWindow):
     def schedule_phone_retry(self,reason):
         if not self.phone_requested or self.phone_retry.isActive():return
         self.privacy_enabled=False;self.update_phone_keys()
-        if self.phone_attempt>=self.MAX_PHONE_RETRIES:
+        automatic=self.phone_auto.isChecked() and bool(self.saved_phone()["identity"])
+        if self.phone_attempt>=self.MAX_PHONE_RETRIES and not automatic:
             self.end_phone_session()
-            QMessageBox.warning(self,"NOVA Phone Remote",reason+" Automatic reconnect attempts exhausted. Check the hotspot and authorized ADB connection, then click CONNECT PHONE.\n\n"+self.phone_output[-1200:])
+            self.phone_connection_status.setText(reason+" Reconnect your hotspot or enter the current debugging address.")
             return
-        self.phone_attempt+=1
-        delay=min(10000,2000*self.phone_attempt)
+        self.phone_attempt=min(self.phone_attempt+1,15)
+        delay=min(30000 if automatic else 10000,2000*self.phone_attempt)
         self.phone_button.setText("STOP PHONE")
-        self.phone_button.setToolTip(f"Reconnecting in {delay//1000}s ({self.phone_attempt}/{self.MAX_PHONE_RETRIES}). Click to cancel.")
+        self.phone_connection_status.setText(f"{reason} Retrying in {delay//1000}s. Click Stop Phone to cancel.")
         self.phone_retry.start(delay)
     def end_phone_session(self):
         self.phone_requested=False;self.privacy_enabled=False;self.restore_display_pending=False
@@ -634,6 +757,7 @@ class RemoteNova(main.NovaWindow):
         self.audio_restart_timer.stop();self.audio_switch_pending=False;self.update_audio_button()
         self.phone_retry.stop();self.phone_stable.stop();self.phone_probe_timeout.stop()
         self.phone_button.setText("CONNECT PHONE");self.phone_button.setToolTip("Start live phone viewer")
+        self.phone_connection_status.setText("Disconnected / remembered phone" if self.saved_phone()["identity"] else "Disconnected / no remembered phone")
     def stop_phone_remote(self):
         self.end_phone_session()
         for process in (self.phone_remote,self.phone_probe):
