@@ -13,15 +13,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout,
 )
 
-STYLE = """
-QDialog {background:#0b141e;color:#d9f8ff;font-family:'Segoe UI'}
-QLabel {color:#d9f8ff;font:13px 'Segoe UI'}
-QPushButton {background:#102b38;color:#b9f0ff;border:1px solid #315c6b;
-border-radius:7px;padding:8px;font:13px 'Segoe UI'}
-QPushButton:hover {background:#194353}
-QTextBrowser {background:#191a1c;color:#d9f8ff;border:1px solid #254656;
-border-radius:7px;padding:9px;font:14px 'Segoe UI'}
-"""
+from .workspace_style import STYLE
 PROMPT = """Analyze ONLY the provided user-selected screenshot region. Determine what the user
 needs from its visible content. If there is an exercise, exam question, multiple-choice
 question, mathematics problem, or programming problem, answer it directly, in the visible
@@ -198,7 +190,7 @@ class FloatingIcon(QPushButton):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFixedSize(48, 48)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setStyleSheet("QPushButton{background:#292b2d;color:#e8e4dc;border:2px solid #9caf92;"
+        self.setStyleSheet("QPushButton{background:#15263b;color:#dce6f3;border:2px solid #80baff;"
                            "border-radius:24px;font: bold 22px 'Segoe UI'}"
                            "QPushButton:hover{background:#1b5265}")
         self.setToolTip("NOVA Region Vision: click and drag over an area to analyze it. "

@@ -340,15 +340,16 @@ class ChatBubble(QFrame):
         super().__init__()
         self.setObjectName("bubbleNova" if who.upper() == "NOVA" else "bubbleUser")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 13)
+        layout.setContentsMargins(13, 10, 13, 10)
         layout.setSpacing(5)
 
-        header = QLabel(who.upper())
+        header = QLabel(">>  INPUT" if who.upper()=="YOU" else "NOVA  /  OUTPUT" if who.upper()=="NOVA" else "SYSTEM  /  EVENT")
         header.setObjectName("bubbleWho")
         layout.addWidget(header)
 
         self.body = QLabel()
         self.body.setWordWrap(True)
+        self.body.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
         self.body.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextBrowserInteraction
         )
@@ -414,8 +415,8 @@ class NovaWindow(QMainWindow):
         self.listening = False
         self._tts = None
 
-        self.setWindowTitle("NOVA — Workspace")
-        self.resize(1340, 820)
+        self.setWindowTitle("NOVA / CONTROL")
+        self.resize(1400, 850)
         self.setMinimumSize(980, 660)
         self.setStyleSheet(self.css())
         root = QWidget()
@@ -428,17 +429,20 @@ class NovaWindow(QMainWindow):
         # Stable navigation and a single active workspace.
         nav = QFrame()
         nav.setObjectName("navigation")
-        nav.setFixedWidth(208)
+        nav.setFixedWidth(194)
         nl = QVBoxLayout(nav)
-        nl.setContentsMargins(13, 22, 13, 12)
+        nl.setContentsMargins(12, 18, 12, 12)
         nl.setSpacing(5)
-        brand = QLabel("nova.")
+        brand = QLabel("NOVA /")
         brand.setObjectName("brand")
         nl.addWidget(brand)
-        sub = QLabel("PERSONAL WORKSPACE")
+        sub = QLabel("LOCAL CONTROL SYSTEM")
         sub.setObjectName("brandSub")
         nl.addWidget(sub)
-        nl.addSpacing(24)
+        nl.addSpacing(18)
+        module_label = QLabel("01 / OPERATIONS")
+        module_label.setObjectName("micro")
+        nl.addWidget(module_label)
         self.nav_buttons = {}
         self.pages = {}
         self.page_layouts = {}
@@ -454,10 +458,13 @@ class NovaWindow(QMainWindow):
         top.setObjectName("topHeader")
         tl = QHBoxLayout(top)
         tl.setContentsMargins(25, 13, 25, 13)
-        self.page_title = QLabel("Assistant")
+        self.page_title = QLabel("01 / COMMAND")
         self.page_title.setObjectName("panelTitle")
         tl.addWidget(self.page_title)
         tl.addStretch()
+        self.clock_label = QLabel("--:--:--")
+        self.clock_label.setObjectName("clock")
+        tl.addWidget(self.clock_label)
         self.status = QLabel("● READY")
         self.status.setObjectName("status")
         tl.addWidget(self.status)
@@ -471,7 +478,17 @@ class NovaWindow(QMainWindow):
         self.stack = QStackedWidget()
         wl.addWidget(self.stack, 1)
         for key, label in [("assistant","Assistant"),("phone","Phone"),("inbox","Inbox"),("files","Files & apps"),("vision","Screen & vision"),("messages","Messages"),("system","System"),("tools","Tools & developer"),("appearance","Appearance")]:
-            button = QPushButton(label)
+            idx = len(self.nav_buttons)+1
+            if key in ("messages","appearance"):
+                group = QLabel("02 / UTILITIES" if key=="messages" else "03 / PREFERENCES")
+                group.setObjectName("micro")
+                nl.addSpacing(12)
+                nl.addWidget(group)
+            label = label.replace(" & "," / ")
+            button = QPushButton(f"{idx:02d}    {label}")
+            button.setProperty("moduleName",label)
+            from core.digital_panel import module_icon
+            button.setIcon(module_icon(key))
             button.setObjectName("navButton")
             button.setCheckable(True)
             button.clicked.connect(lambda checked=False,k=key:self.select_workspace(k))
@@ -485,7 +502,7 @@ class NovaWindow(QMainWindow):
             layout.setSpacing(12)
             self.page_layouts[key] = layout
         nl.addStretch()
-        local = QLabel("Local desktop agent")
+        local = QLabel("LOCAL SESSION  /  V2")
         local.setObjectName("muted")
         nl.addWidget(local)
 
@@ -496,20 +513,45 @@ class NovaWindow(QMainWindow):
         self.activity = QLabel("SYSTEM READY")
         self.activity.setObjectName("activity")
         fl.addWidget(self.activity, 1)
-        foot = QLabel("NOVA / Workspace")
+        foot = QLabel("NOVA  /  CONTROL SYSTEM")
         foot.setObjectName("muted")
         fl.addWidget(foot)
         wl.addWidget(footer)
 
         # Conversation remains the same orchestrator-backed chat, with more room.
         rl = self.page_layouts["assistant"]
-        title = QLabel("Your workspace")
+        from core.digital_panel import TelemetryPanel
+        head = QHBoxLayout()
+        title = QLabel("Command console")
         title.setObjectName("pageHeading")
-        rl.addWidget(title)
-        desc = QLabel("Ask a question, find information, or instruct NOVA to perform a task.")
-        desc.setObjectName("muted")
-        desc.setWordWrap(True)
-        rl.addWidget(desc)
+        head.addWidget(title)
+        head.addStretch()
+        local_tag = QLabel("INTERACTIVE / LOCAL")
+        local_tag.setObjectName("micro")
+        head.addWidget(local_tag)
+        rl.addLayout(head)
+        split = QHBoxLayout()
+        split.setSpacing(13)
+        rl.addLayout(split,1)
+        console = QFrame()
+        console.setObjectName("consoleFrame")
+        console_layout = QVBoxLayout(console)
+        console_layout.setContentsMargins(12,10,12,10)
+        console_layout.setSpacing(8)
+        console_top = QHBoxLayout()
+        console_tag = QLabel("SESSION / OUTPUT")
+        console_tag.setObjectName("micro")
+        console_top.addWidget(console_tag)
+        console_top.addStretch()
+        self.message_count = QLabel("000 EVENTS")
+        self.message_count.setObjectName("micro")
+        console_top.addWidget(self.message_count)
+        console_layout.addLayout(console_top)
+        split.addWidget(console,1)
+        self.telemetry = TelemetryPanel(self)
+        split.addWidget(self.telemetry)
+        self.telemetry.clock_changed.connect(self.clock_label.setText)
+        self.clock_label.setText(datetime.now().strftime("%H:%M:%S"))
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -519,9 +561,13 @@ class NovaWindow(QMainWindow):
         self.chat = QVBoxLayout(holder)
         self.chat.setContentsMargins(0, 8, 8, 8)
         self.chat.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self.chat.setSpacing(12)
+        self.chat.setSpacing(8)
+        self.chat.addStretch(1)
         self.scroll.setWidget(holder)
-        rl.addWidget(self.scroll, 1)
+        console_layout.addWidget(self.scroll, 1)
+        shortcut_caption = QLabel("QUICK EXECUTE")
+        shortcut_caption.setObjectName("micro")
+        rl.addWidget(shortcut_caption)
         shortcuts = QHBoxLayout()
         for label, command in [("Find files","__focus_file_search__"),("Check inbox","Check my emails"),("Analyze screen","explain this screen"),("DataLens","open datalens")]:
             shortcuts.addWidget(CommandChip(label,lambda checked=False,c=command:self.run_quick(c)))
@@ -532,11 +578,11 @@ class NovaWindow(QMainWindow):
         cl = QVBoxLayout(composer)
         cl.setContentsMargins(9,9,9,9)
         self.input = QLineEdit()
-        self.input.setPlaceholderText("Ask or instruct NOVA...")
+        self.input.setPlaceholderText("Enter command or question...")
         self.input.returnPressed.connect(self.send)
         cl.addWidget(self.input)
         row = QHBoxLayout()
-        self.attach_btn = QPushButton("Attach file")
+        self.attach_btn = QPushButton("Attach")
         self.attach_btn.setToolTip("Attach a file from your PC")
         self.attach_btn.clicked.connect(self.select_attachment)
         row.addWidget(self.attach_btn)
@@ -544,7 +590,7 @@ class NovaWindow(QMainWindow):
         self.listen.clicked.connect(self.toggle_listen)
         row.addWidget(self.listen)
         row.addStretch()
-        send = QPushButton("Send")
+        send = QPushButton("Execute  ↵")
         send.setObjectName("sendButton")
         send.clicked.connect(self.send)
         row.addWidget(send)
@@ -647,7 +693,7 @@ class NovaWindow(QMainWindow):
         self.page_layouts["inbox"].addStretch()
 
         al = self.page_layouts["appearance"]
-        self.heading(al,"Appearance","The workspace uses a neutral charcoal palette. Optional visual cores are kept here.")
+        self.heading(al,"Appearance","Digital control interface. The original robot and external 3D preview remain optional.")
         _, visual = self.tool_section(al,"Optional visual preview")
         self.sphere = RobotCore()
         self.sphere.setMinimumSize(220,180)
@@ -698,6 +744,11 @@ class NovaWindow(QMainWindow):
         from core.workspace_style import STYLE
         return STYLE
 
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if hasattr(self,"telemetry"):
+            self.telemetry.setVisible(self.width() >= 1180)
+
     def heading(self, layout, title, description):
         heading = QLabel(title)
         heading.setObjectName("pageHeading")
@@ -732,7 +783,7 @@ class NovaWindow(QMainWindow):
         if key not in self.pages:
             return
         self.stack.setCurrentWidget(self.pages[key])
-        self.page_title.setText(self.nav_buttons[key].text())
+        self.page_title.setText(self.nav_buttons[key].text().replace("    "," / "))
         for name, button in self.nav_buttons.items():
             button.setChecked(name == key)
         if hasattr(self,"sphere"):
@@ -746,7 +797,8 @@ class NovaWindow(QMainWindow):
     def add_message(self, who, text):
         bubble = ChatBubble(who, text)
         bubble.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        self.chat.addWidget(bubble)
+        self.chat.insertWidget(max(0,self.chat.count()-1),bubble)
+        self.message_count.setText(f"{self.chat.count()-1:03d} EVENTS")
         QTimer.singleShot(
             20,
             lambda: self.scroll.verticalScrollBar().setValue(
@@ -950,6 +1002,7 @@ class NovaWindow(QMainWindow):
             self._tts.stop()
 
     def closeEvent(self, event):
+        self.telemetry.timer.stop()
         self.spline_core.shutdown()
         try:
             if self._vision_hotkey is not None:
